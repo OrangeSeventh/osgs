@@ -187,6 +187,8 @@ class GaussianModel:
         match_loss = 0
         for ik, key0 in enumerate(keys[:-1]):
             for key1 in keys[ik+1:]:
+                if key1 not in self.view_gs[key0]["match_infos"] or key0 not in self.view_gs[key1]["match_infos"]:
+                    continue
         
                 intr0, w2c0 = self.view_gs[key0]["intr"], self.view_gs[key0]["w2c"]
                 intr1, w2c1 = self.view_gs[key1]["intr"], self.view_gs[key1]["w2c"]
@@ -266,6 +268,8 @@ class GaussianModel:
         
         for ik, key0 in enumerate(keys[:-1]):
             for key1 in keys[ik+1:]:
+                if key1 not in self.view_gs[key0]["match_infos"] or key0 not in self.view_gs[key1]["match_infos"]:
+                    continue
         
                 intr0, w2c0 = self.view_gs[key0]["intr"], self.view_gs[key0]["w2c"]
                 intr1, w2c1 = self.view_gs[key1]["intr"], self.view_gs[key1]["w2c"]
@@ -536,6 +540,8 @@ class GaussianModel:
                 if cj == ci:
                     continue
                 image_name1 = cams[cj].image_name
+                if image_name not in match_data or image_name1 not in match_data[image_name]:
+                    continue
                 match_pixel = torch.tensor(match_data[image_name][image_name1]).type_as(image)  # (n, 2) (0, 1)
                 pixels_x = match_pixel[:, 0] * width
                 pixels_y = match_pixel[:, 1] * height

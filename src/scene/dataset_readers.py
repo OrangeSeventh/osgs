@@ -258,6 +258,7 @@ def readColmapSceneInfo(path, images, eval, mvs_config_path=None, llffhold=8, n_
     all_match_data = np.load(os.path.join(path, "match_data.npy"), allow_pickle=True).item()
     match_data = {}
     
+    missing_match_pairs = []
     for i in range(len(train_cam_infos)-1):
         cam0 = train_cam_infos[i]
         name0 = cam0.image_name
@@ -268,9 +269,21 @@ def readColmapSceneInfo(path, images, eval, mvs_config_path=None, llffhold=8, n_
             name1 = cam1.image_name
             if name1 not in match_data:
                 match_data[name1] = {}
-            
-            match_data[name0][name1] = all_match_data[name0][name1]
-            match_data[name1][name0] = all_match_data[name1][name0]
+
+            pair01 = all_match_data.get(name0, {}).get(name1)
+            pair10 = all_match_data.get(name1, {}).get(name0)
+            if pair01 is None or pair10 is None:
+                missing_match_pairs.append((name0, name1))
+                continue
+
+            match_data[name0][name1] = pair01
+            match_data[name1][name0] = pair10
+
+    if missing_match_pairs:
+        print(
+            f"Warning: missing matching priors for {len(missing_match_pairs)} train-view pairs in {os.path.basename(path)}. "
+            "Those pairs will be skipped."
+        )
 
     scene_info = SceneInfo(point_cloud=pcd,
                            match_data=match_data,

@@ -209,3 +209,10 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+
+# 输入 输出
+
+tmp_match_priors
+output
+nerf_llff_data

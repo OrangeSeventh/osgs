@@ -1,0 +1,42 @@
+[project]
+name = "sxproj-repro"
+version = "0.1.0"
+description = "Conservative uv-managed reproduction environment for sxproj/SCGaussian experiments"
+readme = "README.md"
+requires-python = "==3.10.*"
+dependencies = [
+    "imageio>=2.34,<3",
+    "matplotlib>=3.8,<3.10",
+    "ninja>=1.11,<2",
+    "numpy>=1.26,<2",
+    "omegaconf>=2.3,<3",
+    "opencv-python>=4.10,<5",
+    "pillow>=10,<12",
+    "plyfile==0.8.1",
+    "pyyaml>=6,<7",
+    "scikit-image>=0.22,<0.26",
+    "scikit-learn>=1.4,<1.8",
+    "setuptools<81",
+    "tensorboard>=2.16,<3",
+    "timm>=0.9.16,<1",
+    "torch==2.1.2",
+    "torchvision==0.16.2",
+    "tqdm>=4.66,<5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+default-groups = []
+package = false
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu121" }]
+torchvision = [{ index = "pytorch-cu121" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu121"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true

@@ -1,0 +1,56 @@
+.venv/
+output/
+wandb/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.DS_Store
+
+# 数据集
+arguments/leaves/
+
+# 预训练模型
+pretrained/
+
+# 模型权重和检查点
+*.pth
+*.ckpt
+*.pt
+
+# 日志
+logs/
+*.log
+
+# Numpy 数据
+*.npy
+
+# 构建产物
+build/
+dist/
+*.egg-info/
+*.so
+
+# IDE 配置
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 测试覆盖率
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 临时文件
+*.tmp
+temp/
+
+# Submodules 不必要的文件
+submodules/**/doc/
+submodules/**/test/
+submodules/**/tests/
+submodules/**/example/
+submodules/**/examples/
+submodules/**/.appveyor.yml
+submodules/**/.travis.yml

@@ -60,6 +60,24 @@ uv run python train.py \
 bash scripts/llff_repro.sh /path/to/nerf_llff_data trex ./output 3 8
 ```
 
+批量跑 LLFF benchmark：
+
+```bash
+bash scripts/llff_batch.sh /home/xy3/proj/cjf-bs/nerf_llff_data /home/xy3/proj/cjf-bs/output/llff_batch
+```
+
+如果希望同时打印到终端并写入日志文件：
+
+```bash
+bash scripts/run_llff_benchmark_logged.sh /home/xy3/proj/cjf-bs/nerf_llff_data /home/xy3/proj/cjf-bs/output/llff_batch
+```
+
+批跑过程中会持续刷新：
+
+```bash
+/home/xy3/proj/cjf-bs/output/llff_batch/LLFF_BENCHMARK.md
+```
+
 ## 已做的最小兼容补丁
 
 - `utils/camera_utils.py`

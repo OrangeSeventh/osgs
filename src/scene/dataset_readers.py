@@ -62,6 +62,29 @@ class SceneInfo(NamedTuple):
     ply_path: str
     match_data: dict
 
+
+def resolve_match_data_path(path, n_sparse):
+    candidate_paths = []
+    if n_sparse is not None:
+        candidate_paths.append(os.path.join(path, f"match_data_n{int(n_sparse)}.npy"))
+    candidate_paths.append(os.path.join(path, "match_data.npy"))
+
+    for idx, candidate in enumerate(candidate_paths):
+        if os.path.exists(candidate):
+            if idx > 0:
+                print(
+                    f"Warning: {os.path.basename(candidate_paths[0])} not found in {os.path.basename(path)}. "
+                    f"Falling back to {os.path.basename(candidate)}."
+                )
+            else:
+                print(f"Using match prior: {os.path.basename(candidate)}")
+            return candidate
+
+    raise FileNotFoundError(
+        f"No match prior found in {path}. Expected one of: "
+        + ", ".join(os.path.basename(candidate) for candidate in candidate_paths)
+    )
+
 def getNerfppNorm(cam_info):
     def get_center_and_diag(cam_centers):
         cam_centers = np.hstack(cam_centers)
@@ -255,7 +278,8 @@ def readColmapSceneInfo(path, images, eval, mvs_config_path=None, llffhold=8, n_
         # print(train_cam_infos[idx].K is None)
         
     # get match data
-    all_match_data = np.load(os.path.join(path, "match_data.npy"), allow_pickle=True).item()
+    match_data_path = resolve_match_data_path(path, n_sparse)
+    all_match_data = np.load(match_data_path, allow_pickle=True).item()
     match_data = {}
     
     missing_match_pairs = []

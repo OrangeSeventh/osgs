@@ -78,6 +78,27 @@ bash scripts/run_llff_benchmark_logged.sh /home/xy3/proj/cjf-bs/nerf_llff_data /
 /home/xy3/proj/cjf-bs/output/llff_batch/LLFF_BENCHMARK.md
 ```
 
+## 生成 3/6/9 视角匹配先验
+
+官方提供的 `match_data.npy` 只覆盖特定视角组合。要严格做 `3/6/9` 实验，需要分别生成：
+
+- `match_data_n3.npy`
+- `match_data_n6.npy`
+- `match_data_n9.npy`
+
+脚本：
+
+```bash
+uv run python scripts/generate_llff_match_priors.py \
+  --llff-root /home/xy3/proj/cjf-bs/nerf_llff_data \
+  --scenes fern flower fortress horns leaves orchids room trex \
+  --n-sparse 3 6 9 \
+  --gim-root /path/to/gim \
+  --weights /path/to/gim_dkm_100h.ckpt
+```
+
+训练时会优先读取 `match_data_n{n_sparse}.npy`，如果不存在，再回退到旧的 `match_data.npy`。
+
 ## 已做的最小兼容补丁
 
 - `utils/camera_utils.py`

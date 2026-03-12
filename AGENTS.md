@@ -26,6 +26,8 @@ repo仓库请勿直接改写
 
 src放我的代码仓库，用uv管理环境
 
+sysu-thesis 放我的latex论文
+
 ## docs文档
 
 ls docs

@@ -63,6 +63,8 @@ class ModelParams(ParamGroup):
         self.virtual_multi_source_prior = False
         self.virtual_consistency_min_views = 2
         self.virtual_consistency_rel_tol = 0.1
+        self.virtual_single_view_fallback = False
+        self.virtual_fallback_confidence = 0.12
         super().__init__(parser, "Loading Parameters", sentinel)
 
     def extract(self, args):

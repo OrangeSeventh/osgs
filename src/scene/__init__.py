@@ -110,6 +110,8 @@ class Scene:
                 multi_source_prior=getattr(args, "virtual_multi_source_prior", False),
                 consistency_min_views=getattr(args, "virtual_consistency_min_views", 2),
                 consistency_rel_tol=getattr(args, "virtual_consistency_rel_tol", 0.1),
+                single_view_fallback=getattr(args, "virtual_single_view_fallback", False),
+                fallback_confidence=getattr(args, "virtual_fallback_confidence", 0.12),
                 inpaint=True,
             )
 
@@ -134,6 +136,8 @@ class Scene:
         multi_source_prior=False,
         consistency_min_views=2,
         consistency_rel_tol=0.1,
+        single_view_fallback=False,
+        fallback_confidence=0.12,
     ):
         print('Train view num: ', len(input_cams))
 
@@ -148,6 +152,8 @@ class Scene:
                 pose_r_scale=pose_r_scale,
                 consistency_min_views=consistency_min_views,
                 consistency_rel_tol=consistency_rel_tol,
+                single_view_fallback=single_view_fallback,
+                fallback_confidence=fallback_confidence,
             )
 
         input_imgs, mvs_depths, input_extrs, input_intrs, \
@@ -199,6 +205,8 @@ class Scene:
         pose_r_scale=2.0,
         consistency_min_views=2,
         consistency_rel_tol=0.1,
+        single_view_fallback=False,
+        fallback_confidence=0.12,
     ):
         source_ids, target_extrs, target_intrs = self.prepare_virtual_targets(input_cams, v_num, pose_r_scale)
         device_name = 'gpu0' if torch.cuda.is_available() else 'cpu'
@@ -227,6 +235,8 @@ class Scene:
                     target_intrs_t[i],
                     consistency_min_views=consistency_min_views,
                     consistency_rel_tol=consistency_rel_tol,
+                    single_view_fallback=single_view_fallback,
+                    fallback_confidence=fallback_confidence,
                 )
 
                 cam_id = len(input_cams) + i
@@ -273,6 +283,8 @@ class Scene:
             f"mean_confidence={np.mean(confidence_means):.4f}",
             f"min_views={consistency_min_views}",
             f"rel_tol={consistency_rel_tol}",
+            f"single_view_fallback={single_view_fallback}",
+            f"fallback_conf={fallback_confidence}",
         )
         return virtual_cams
 
@@ -287,6 +299,8 @@ class Scene:
         target_intr,
         consistency_min_views=2,
         consistency_rel_tol=0.1,
+        single_view_fallback=False,
+        fallback_confidence=0.12,
     ):
         num_sources, _, height, width = source_depths.shape
         target_extrs = target_extr.unsqueeze(0).repeat(num_sources, 1, 1)
@@ -378,6 +392,10 @@ class Scene:
             confidence.clamp(0.0, 1.0),
             torch.zeros_like(confidence),
         )
+        if single_view_fallback and consistency_min_views > 1:
+            fallback_mask = (valid_count > 0) & (valid_count < consistency_min_views) & (confidence <= 1e-6)
+            fallback_values = torch.full_like(confidence, float(fallback_confidence))
+            confidence = torch.where(fallback_mask, fallback_values, confidence)
         final_mask = confidence > 1e-6
         final_depth = torch.where(final_mask, final_depth, torch.zeros_like(final_depth))
         return final_depth, final_mask, confidence

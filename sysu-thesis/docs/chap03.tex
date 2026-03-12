@@ -1,125 +1,280 @@
-\chapter{\LaTeX 模板配置与使用}
+\chapter{基于置信度初始化与多源一致虚拟深度的稀疏视图高斯重建方法}
+\label{cha:method}
 
+本章围绕稀疏输入条件下的三维场景重建问题，给出本文采用的核心方法。整体上，本文以 3D Gaussian Splatting（3DGS）\cite{kerbl2023gaussian} 和 SCGaussian\cite{peng2024scgaussian} 为基础，结合当前课题的复现工程，重点从高斯初始化、虚拟视角深度先验和训练调度三个环节进行整理与改进。方法设计的出发点是：在训练视角较少时，单纯依赖光度重建容易出现结构漂移、深度噪声放大和局部过拟合等问题，因此需要在初始化阶段尽可能筛除不可靠匹配，并在主训练阶段为未观测视角提供更加稳健的几何约束。
 
-\label{cha:sysu-thesis-latex-install-guide}
+\section{问题定义与设计目标}
 
-本部分内容将让你能够通过本\LaTeX 模板生成一份可用的pdf，并为后面修改源码撰写毕设做准备。
+给定一组带有相机位姿的输入图像
+\begin{equation}
+    \mathcal{V} = \{(I_i, P_i)\}_{i=1}^{N},
+\end{equation}
+其中 $I_i$ 表示第 $i$ 个训练视角图像，$P_i$ 表示对应的相机内外参，本文目标是在稀疏输入视图条件下学习场景的高斯表示，并生成未观测视角下的新视图图像。后续实验主要基于 LLFF 数据集\cite{mildenhall2019llff} 展开，并统一考虑 $3$、$6$、$9$ 个输入视角以及 $1/4$、$1/8$ 两种图像分辨率设置。
 
-首先，我们会展示最简单的方法：直接使用overleaf进行编写。然后，我们整理了不同环境下\LaTeX 环境的配置指南与不同写作工具的配置技巧，方便各位同学使用本\LaTeX 模板。最后，我们说明了如何开始编写自己的毕业论文（设计）。
-
-
-\section{使用Overleaf编写毕设}
-
-Overleaf\footnote{网址可见\url{https://www.overleaf.com/}}是一个在线的Latex文档协作平台。我们不需要配置任何环境，便能够在上面直接使用本模板进行写作。操作步骤如下：
-
-第一步，下载本项目压缩包（从\url{https://github.com/SYSU-SCC/sysu-thesis/releases}处下载即可），注意需要下载zip格式的压缩包。
-然后，我们在Overleaf上新建项目，并上传该压缩包，可参考\autoref{fig:overleaf-new-proj}。
-
-
-\begin{figure}[h]
-	\centering
-	\includegraphics[width=0.2\textwidth]{image/chap03/overleaf-create-proj.jpg}
-	\includegraphics[width=0.7\textwidth]{image/chap03/overleaf-upload-proj.jpg}
-	\caption{在Overleaf上创建并上传压缩包。}
-	\label{fig:overleaf-new-proj}
-\end{figure}
-
-第二步，在Overleaf的菜单中调整编译工具为\texttt{xelatex}，可参考\autoref{fig:overleaf-config}。
-
-\begin{figure}[h]
-	\centering
-	\includegraphics[width=0.6\textwidth]{image/chap03/overleaf-config.jpg}
-	\caption{在Overleaf上调整编译工具}
-	\label{fig:overleaf-config}
-\end{figure}
-
-
-第三步，点击编译，得到本pdf，可以开始修改pdf了！最终可见\autoref{fig:overleaf-example}。
-
-
-\begin{figure}[h]
-	\centering
-	\includegraphics[width=0.9\textwidth]{image/chap03/overleaf-example.jpg}
-	\caption{Overleaf使用例子}
-	\label{fig:overleaf-example}
-\end{figure}
-
-
-
-\section{编译环境配置}
-
-编译环境配置相对来说比较简单，下载Tex Live2020并如同一般的程序一样安装即可。
-
-\subsection{编译环境配置：Window篇}
-
-在\url{https://mirrors.tuna.tsinghua.edu.cn/CTAN/systems/texlive/Images/}上下载Tex Live2020并参考教程\footnote{可以参考\url{https://zhuanlan.zhihu.com/p/58811994}}安装即可。
-
-\subsection{编译环境配置：Linux篇}
-
-在\url{https://mirrors.tuna.tsinghua.edu.cn/CTAN/systems/texlive/Images/}上下载Tex Live2020并参考教程\footnote{可以参考\url{https://zhuanlan.zhihu.com/p/55894177}}安装即可。
-
-
-\subsection{编译环境配置：MacOS篇}
-
-在MacOS上配置Latex的环境，这里我们使用的是MacTex。
+与密集视图场景相比，稀疏视图重建存在两个更突出的困难。其一，匹配点数量有限且误匹配比例更高，若直接将所有匹配约束等价处理，容易导致初始化点云在局部区域偏移。其二，虚拟视角深度虽然能够为未观测区域提供几何约束，但单源前向投影往往受到遮挡、孔洞和投影冲突的影响，使伪深度本身带有较大噪声。围绕这两个问题，本文方法遵循以下三个设计目标：
 
 \begin{enumerate}
-	\item \url{https://www.tug.org/mactex/}下载MacTex安装。
-	\item 安装步骤：不详细展开，按照图形界面点击即可, 傻瓜式安装。
+    \item 在初始化阶段显式区分匹配对的可靠性，使高置信度几何关系在优化中占据更大权重。
+    \item 在虚拟视角监督阶段引入多源一致性筛选，降低单一源视角前向投影带来的深度伪影。
+    \item 采用分阶段训练策略，先完成稳定的结构初始化，再逐步引入虚拟深度约束，减轻早期优化震荡。
 \end{enumerate}
 
-TIPS：MacTex文件比较大，有2G多，介意的话可以选择MacTex\_Basic包，只有100M以内，但是如果安装MacTex\_Basic，后期可能会遇到各种缺包的问题。
+\section{方法整体框架}
 
+本文方法的总体流程如\autoref{tab:method-pipeline}所示，可分为四个阶段：首先根据当前稀疏输入视角数选择相应的跨视角匹配先验；其次在匹配射线上执行 $z$ 值优化，得到结构一致的初始点；随后结合初始化置信度构建高斯原语，并利用 MVS 深度生成真实视角深度监督；最后在主训练阶段联合优化光度损失、真实深度损失和虚拟深度损失。
 
-安装完成之后，可以简单测试一下安装是否成功。如可以查看Texshop应用是否安装好，或者在命令行测试一下\texttt{xelatex}命令是否可用。
+\begin{table}[htbp]
+    \centering
+    \caption{本文方法的整体流程}
+    \label{tab:method-pipeline}
+    \begin{tabular}{p{0.18\textwidth}p{0.72\textwidth}}
+        \toprule
+        阶段 & 主要操作 \\
+        \midrule
+        数据准备 & 根据输入视角数选择对应的跨视角匹配先验，并加载真实视角图像、相机参数和 MVS 深度。 \\
+        初始化优化 & 在匹配射线上优化每个匹配点的深度参数，采用深度误差、重投影误差和匹配置信度联合约束。 \\
+        初始高斯构建 & 将保留下来的匹配点转换为三维高斯原语，并将初始化置信度映射到不透明度与尺度。 \\
+        主训练 & 每轮优化光度损失和真实深度损失；在预热阶段结束后，周期性引入虚拟视角深度监督。 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-\section{写作环境配置}
+为了使同一套训练框架能够覆盖后续实验中的不同稀疏视图设定，本文在数据准备阶段并不直接复用固定视角组合下的匹配先验，而是依据实际输入视角规模选择与之对应的跨视角匹配信息。这样做的作用在于使初始化约束与真实训练条件保持一致，从而减少由先验不匹配带来的几何偏差，并提高不同输入规模下实验结果的稳定性与可复现性。
 
-不同的写作工具对应不同的写作环境。这里我们给出几个工具的配置例子以供参考。
+当前方法中采用的关键训练配置见\autoref{tab:method-config}。其中，$1000$ 步初始化优化用于确定匹配点在射线上的稳定位置；主训练迭代数设置为 $2000$；虚拟视角数量从已有实现中的 $360$ 个收缩为 $120$ 个，以降低伪深度噪声传播和额外计算开销；虚拟深度监督则延迟到第 $1000$ 步后逐渐生效。
 
-\subsection{模板编译流程}
+\begin{table}[htbp]
+    \centering
+    \caption{本文方法的关键配置}
+    \label{tab:method-config}
+    \small
+    \begin{tabular}{p{0.34\textwidth}p{0.34\textwidth}c}
+        \toprule
+        配置项 & 含义 & 取值 \\
+        \midrule
+        初始化阶段迭代轮数 & 用于确定匹配点在射线上的稳定位置 & $1000$ \\
+        主训练阶段迭代轮数 & 用于联合优化外观与几何表示 & $2000$ \\
+        虚拟视角数量 & 用于补充未观测区域的几何约束 & $120$ \\
+        虚拟相机采样范围 & 控制虚拟视角相对真实相机分布的外扩幅度 & $1.5$ \\
+        虚拟深度启用时刻 & 在结构初步稳定后再引入虚拟深度监督 & $1000$ \\
+        虚拟深度预热长度 & 控制虚拟深度权重的渐进增强过程 & $800$ \\
+        最少一致视角数 & 判定虚拟深度有效所需的最少支持视角数 & $2$ \\
+        一致性误差阈值 & 衡量多源深度是否相互一致的相对误差界限 & $0.10$ \\
+        真实深度监督权重 & 约束真实视角深度一致性的损失系数 & $0.01$ \\
+        虚拟深度监督上限 & 虚拟视角深度损失的最大权重 & $0.01$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-由于\LaTeX 的限制，本模板需要经过四次编译才能生成完整的论文：
+\section{置信度感知的初始化优化}
 
-\begin{enumerate}
-	\item 先使用xelatex编译一次
-	\item 再使用bibtex编译一次
-	\item 然后使用xelatex编译两次
-\end{enumerate}
+\subsection{基于射线最近点的深度监督}
 
-本编译流程已经写在Makefile中，修改模板源码后只需要执行\texttt{make main}即可按照该流程进行编译并生成最终的pdf。
+SCGaussian 的初始化阶段主要依赖匹配点在跨视角之间的二维重投影误差来约束射线上的高斯位置。该策略能够在一定程度上维持结构一致性，但当输入视角数较少、匹配点分布稀疏时，仅凭二维像素误差往往不足以判断某个匹配关系是否可靠。为此，本文将匹配对对应的两条射线写为
+\begin{equation}
+    \mathbf{r}_s(t) = \mathbf{o}_s + t \mathbf{d}_s,\quad
+    \mathbf{r}_d(u) = \mathbf{o}_d + u \mathbf{d}_d,
+\end{equation}
+其中 $\mathbf{o}_s,\mathbf{o}_d$ 表示两条射线的起点，$\mathbf{d}_s,\mathbf{d}_d$ 表示归一化方向向量。对于一对匹配射线，本文先求解两条异面直线之间的最近点 $\mathbf{p}_s,\mathbf{p}_d$，再将它们与各自相机中心之间的距离视为几何参考深度
+\begin{equation}
+    z_s^{\ast} = \|\mathbf{p}_s - \mathbf{o}_s\|_2,\quad
+    z_d^{\ast} = \|\mathbf{p}_d - \mathbf{o}_d\|_2.
+\end{equation}
 
+在此基础上，初始化阶段不再仅优化二维重投影误差，而是使用深度误差与重投影误差的加权和作为单个匹配点的基础评分：
+\begin{equation}
+    s_s = \lambda_d \frac{|z_s - z_s^{\ast}|}{z_s^{\ast} + \varepsilon} +
+    \lambda_r \left\|
+    \frac{\pi(\mathbf{x}_s)-\mathbf{u}_d}{[W,H]^{\mathsf{T}}}
+    \right\|_1 ,
+\end{equation}
+\begin{equation}
+    s_d = \lambda_d \frac{|z_d - z_d^{\ast}|}{z_d^{\ast} + \varepsilon} +
+    \lambda_r \left\|
+    \frac{\pi(\mathbf{x}_d)-\mathbf{u}_s}{[W,H]^{\mathsf{T}}}
+    \right\|_1 ,
+\end{equation}
+其中 $\pi(\cdot)$ 表示投影算子，$\mathbf{u}_s,\mathbf{u}_d$ 分别为对应匹配像素坐标，$W$ 和 $H$ 为图像宽高。本文实验中将深度项与重投影项分别赋予 $0.6$ 和 $0.4$ 的权重。这样做的作用在于：二维重投影项负责约束跨视角的一致性，深度项负责将射线上的优化位置拉回到更合理的几何交会区域，两者相互补充。
 
+\subsection{匹配置信度建模}
 
-\subsection{写作环境配置：Visual Studio Code}
+虽然最近点深度能够提升初始化的几何稳定性，但不同匹配对本身的可靠程度仍然存在明显差异。若两条射线夹角过小，则三角化对深度误差非常敏感；若两条射线之间的最近距离较大，则该匹配更可能来源于误匹配或遮挡区域。基于这一观察，本文为每个匹配对引入角度置信度和间隙置信度。
 
-Visual Studio Code是微软公司推出的轻量代码编辑器，我们可以做一些简单的配置，便可以用该编辑器修改我们的\LaTeX 模板，并实现一键编译。
+设两条射线夹角为 $\theta$，则角度置信度定义为
+\begin{equation}
+    c_{\text{angle}} =
+    \operatorname{clip}\left(
+    \frac{\sin\theta - \sin\theta_{\min}}{1 - \sin\theta_{\min}},
+    0, 1
+    \right),
+\end{equation}
+其中 $\theta_{\min}$ 为最小有效夹角阈值。射线最近点之间的距离记为 $\|\mathbf{p}_s-\mathbf{p}_d\|_2$，则间隙置信度定义为
+\begin{equation}
+    c_{\text{gap}} = \exp\left(
+    - \frac{\rho}{\sigma}
+    \right),\quad
+    \rho = \frac{\|\mathbf{p}_s-\mathbf{p}_d\|_2}{0.5(z_s^{\ast}+z_d^{\ast})+\varepsilon}.
+\end{equation}
+最终匹配置信度取为
+\begin{equation}
+    c = c_{\text{angle}} \cdot c_{\text{gap}}.
+\end{equation}
 
-\begin{enumerate}
-	\item 安装 Visual Studio Code。
-	\item 安装 LaTeX Workshop 插件。
-\end{enumerate}
+当匹配置信度低于阈值时，该匹配不再参与初始化点选择；对于保留下来的有效匹配，初始化损失采用加权平均的方式计算：
+\begin{equation}
+    \mathcal{L}_{\text{init}} =
+    \frac{\sum_i c_i s_i}{\sum_i c_i + \varepsilon}.
+\end{equation}
+这样可以使几何上更可信的匹配对主导初始化结果，而置信度较低的匹配只产生较弱影响，从而减少早期错误结构被写入初始高斯点云的概率。
 
-本项目的\texttt{.vscode/setting.json}下已经包含了与前面所述编译流程相同的配置。正常配置下，每次修改模板源码后按下保存（Ctrl+S），就能够自动进行编译产生pdf。效果图如\autoref{fig:vscode-example}所示。
+\subsection{初始化置信度到高斯属性的映射}
 
+初始化优化结束后，本文将每个保留下来的匹配点转换为一个高斯原语，并根据初始化评分进一步计算该点的初始化置信度。与直接使用统一初值不同，本文根据置信度自适应设置高斯的不透明度和尺度。设归一化后的初始化置信度为 $\hat{c}\in[0,1]$，则初始不透明度概率定义为
+\begin{equation}
+    p_{\alpha} = \alpha_{\min} + \hat{c}(\alpha_{\max}-\alpha_{\min}),
+\end{equation}
+其中本文设置 $\alpha_{\min}=0.05$，$\alpha_{\max}=0.22$。在实际优化中，再将该概率形式的不透明度映射到连续参数空间，以便与后续训练过程保持一致。
 
-\begin{figure}[h]
-	\centering
-	\includegraphics[width=\linewidth]{image/chap03/vscode-example.png}
-	\caption{vscode配置好后的样例}
-	\label{fig:vscode-example}
-\end{figure}
+对尺度参数，本文以基础尺度 $s_{\text{base}}$ 为中心，根据置信度引入一个乘性系数
+\begin{equation}
+    s = s_{\text{base}}
+    \left(
+    s_{\max} - \hat{c}(s_{\max}-s_{\min})
+    \right),
+\end{equation}
+其中 $s_{\min}=0.8$，$s_{\max}=1.2$。这意味着高置信度点具有更高的不透明度和更小的初始尺度，从而更容易在优化初期稳定地表达局部结构；低置信度点则以更保守的形式参与训练，减少其对整体几何的破坏。
 
+\section{多源一致性的虚拟深度先验}
 
-\section{如何开始写毕业论文（设计）}
+\subsection{虚拟视角生成}
 
-首先将所有个人信息，包括学号、姓名、专业、论文题目等，在\texttt{./docs/info.tex}中逐项进行更新。
+为了补偿稀疏训练视角无法覆盖的区域，本文沿用已有方案中的虚拟视角监督思想，但不再直接使用大量随机虚拟位姿，而是控制虚拟视角数量和分布范围。具体而言，本文根据输入相机的位姿边界生成 $120$ 个虚拟相机，位姿半径尺度设置为 $1.5$。与更大规模、范围更宽的虚拟相机采样方式相比，该设置能够在保持视角多样性的同时减少与真实相机分布相差过大的虚拟位姿，从而降低伪深度外推误差。
 
-然后我们再编辑\texttt{./docs/abstract.tex}补充论文摘要。
+对于每个虚拟相机，本文并不直接复制某一个源视角的深度图，而是以所有真实训练视角的 MVS 深度为候选，通过多源前向投影构建目标虚拟视角下的伪深度图。这一设计的核心思想是：虚拟深度应该由多个来源共同决定，而不是由单一源视角主导。
 
-到了论文主体部分，我们可以自行编辑\texttt{./docs/chap01.tex}，\texttt{./docs/chap02.tex}等文件进行编辑。如果章数不够，可以自行修改\texttt{main.tex}增加新的章节。
+\subsection{多源一致性深度融合}
 
-当论文主体编写完成后，我们再编辑\texttt{./docs/ack.tex}作为论文致谢。
+设共有 $K$ 个真实训练视角，对某个虚拟视角 $t$，每个源视角经过前向投影后得到一张候选深度图 $\hat{D}_t^{(k)}$ 及其有效掩码 $M_t^{(k)}$。本文先对所有有效深度取中值，得到参考深度
+\begin{equation}
+    \tilde{D}_t = \operatorname{median}\left(\{\hat{D}_t^{(k)}\}_{k=1}^{K}\right).
+\end{equation}
+然后计算每个源视角相对于中值深度的相对误差：
+\begin{equation}
+    e_t^{(k)} =
+    \frac{|\hat{D}_t^{(k)}-\tilde{D}_t|}{\tilde{D}_t+\varepsilon}.
+\end{equation}
+若 $e_t^{(k)} \le \tau$，则认为该源视角在该像素位置与其余视角保持一致，其中 $\tau=0.10$。由此可得到一致性内点掩码
+\begin{equation}
+    I_t^{(k)} =
+    \begin{cases}
+        1, & e_t^{(k)} \le \tau, \\
+        0, & \text{其他情况}.
+    \end{cases}
+\end{equation}
 
+最终虚拟深度取所有一致性内点的平均值：
+\begin{equation}
+    D_t =
+    \frac{\sum_{k=1}^{K} I_t^{(k)} \hat{D}_t^{(k)}}
+    {\sum_{k=1}^{K} I_t^{(k)} + \varepsilon}.
+\end{equation}
+当某个位置不存在一致性内点时，则退化为对全部有效深度求平均。该策略能够缓解单源前向投影带来的孔洞和重复投影问题，并尽量保留多视角共同支持的深度结构。
 
-% 首先将个人信息写到\texttt{./docs/info.tex}中。
+\subsection{虚拟深度置信度估计}
+
+除了生成虚拟深度值外，本文还为每个虚拟像素计算一个显式置信度，用于后续损失加权。设一致性内点个数为 $n_{\text{in}}$，有效源视角个数为 $n_{\text{val}}$，则初始一致性比例可写为
+\begin{equation}
+    c_{\text{count}} = \frac{n_{\text{in}}}{K}.
+\end{equation}
+进一步地，为了刻画各内点深度之间的离散程度，本文定义深度扩散项
+\begin{equation}
+    \Delta_t = \frac{D_t^{\max} - D_t^{\min}}{D_t + \varepsilon},
+\end{equation}
+其中 $D_t^{\max}$ 和 $D_t^{\min}$ 分别表示一致性内点中的最大和最小深度。最终虚拟深度置信度写为
+\begin{equation}
+    c_t =
+    c_{\text{count}}
+    \exp\left(-\frac{\Delta_t}{\tau}\right)
+    \min\left(1,\frac{n_{\text{in}}}{n_{\min}}\right),
+\end{equation}
+其中 $n_{\min}=2$ 表示最少需要两个视角共同支持。由此可见，只有当某个虚拟像素既得到足够多源视角支持，又具有较小的深度离散度时，才会在训练中获得较高权重。
+
+\section{损失函数与训练策略}
+
+\subsection{光度损失与真实深度损失}
+
+主训练阶段仍以重建真实训练视角图像为基本目标。对于当前采样到的训练相机，渲染图像记为 $\hat{I}$，真实图像记为 $I$，则光度损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{color}} =
+    (1-\lambda_{\text{dssim}})\|\hat{I}-I\|_1 +
+    \lambda_{\text{dssim}}(1-\operatorname{SSIM}(\hat{I}, I)).
+\end{equation}
+该项同时兼顾像素级误差与结构相似性，能够更稳定地优化高斯颜色与外观参数。
+
+为了增强真实视角下的几何一致性，本文在每轮训练中进一步引入真实深度损失。设渲染深度为 $\hat{Z}$，MVS 估计深度为 $Z$，有效掩码为 $M$，则真实深度损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{real}} =
+    \frac{1}{|M|}
+    \sum_{\mathbf{p}\in M}
+    \frac{|\hat{Z}(\mathbf{p})-Z(\mathbf{p})|}{Z(\mathbf{p})+\varepsilon}.
+\end{equation}
+在实现中该项的权重设置为 $0.01$。由于使用的是相对深度误差，它对不同场景尺度具有更好的适应性。
+
+\subsection{延迟引入的虚拟深度监督}
+
+对虚拟视角，本文并不是从训练初期就施加强监督，而是采用“延迟启用 + 线性预热”的策略。其原因在于：若初始高斯结构尚未稳定，过早引入带噪声的虚拟深度，容易放大错误几何。设训练迭代轮数为 $t$，则虚拟深度权重定义为
+\begin{equation}
+    \lambda_{\text{virtual}}(t) =
+    \begin{cases}
+        0, & t < 1000, \\
+        0.01 \cdot \frac{t-999}{800}, & 1000 \le t < 1800, \\
+        0.01, & t \ge 1800.
+    \end{cases}
+\end{equation}
+
+虚拟深度损失与真实深度损失形式一致，但额外使用前文得到的虚拟深度置信度进行加权：
+\begin{equation}
+    \mathcal{L}_{\text{virtual}} =
+    \frac{\sum_{\mathbf{p}\in M_v} c_v(\mathbf{p})
+    \frac{|\hat{Z}_v(\mathbf{p})-Z_v(\mathbf{p})|}{Z_v(\mathbf{p})+\varepsilon}}
+    {\sum_{\mathbf{p}\in M_v} c_v(\mathbf{p}) + \varepsilon},
+\end{equation}
+其中 $M_v$ 表示虚拟视角下的有效掩码，$c_v(\mathbf{p})$ 表示对应像素的虚拟深度置信度。与此同时，虚拟深度损失并非每轮都计算，而是每隔 $100$ 轮引入一次，以控制额外计算成本。
+
+\subsection{总体优化目标}
+
+综上，本文主训练阶段的总损失函数写为
+\begin{equation}
+    \mathcal{L} =
+    \mathcal{L}_{\text{color}} +
+    \lambda_{\text{real}} \mathcal{L}_{\text{real}} +
+    \lambda_{\text{virtual}}(t) \mathcal{L}_{\text{virtual}}.
+\end{equation}
+其中 $\lambda_{\text{real}}=0.01$。整个训练过程遵循“先初始化、后联合优化”的思路：先用 $1000$ 轮初始化优化确定匹配点深度，再构建高斯原语，并在 $2000$ 轮主训练中逐步引入虚拟深度约束。与直接将所有约束同时加入优化相比，这种分阶段策略更符合稀疏视图重建中“先稳住结构，再细化外观”的需求。
+
+\section{与 SCGaussian 基线的差异分析}
+
+为了更清楚地说明本文方法与基线方法之间的关系，\autoref{tab:method-diff} 总结了本文方案相对于 SCGaussian 的主要差异。可以看到，本文并没有改变 3DGS 的基本表示形式和渲染框架，而是将改动集中在更容易影响稀疏场景稳定性的三个关键环节：初始化约束形式、虚拟深度构造方式以及训练调度策略。
+
+\begin{table}[htbp]
+    \centering
+    \caption{本文方法与 SCGaussian 基线的主要差异}
+    \label{tab:method-diff}
+    \begin{tabular}{p{0.24\textwidth}p{0.28\textwidth}p{0.34\textwidth}}
+        \toprule
+        模块 & SCGaussian & 本文方法 \\
+        \midrule
+        初始化约束 & 主要使用二维重投影误差 & 使用最近点深度误差与重投影误差联合约束，并按匹配置信度加权 \\
+        初始高斯属性 & 不透明度和尺度统一初始化 & 将初始化置信度映射到不透明度和尺度，高置信度点更紧凑、更稳定 \\
+        虚拟视角深度 & 不使用多源一致性筛选 & 采用多源前向投影、中值参考和一致性过滤构建伪深度 \\
+        虚拟深度权重 & 无延迟启用机制 & 第 $1000$ 轮后逐步启用，并进行 $800$ 轮预热 \\
+        适配的稀疏视角数 & 主要对应固定 few-shot 设置 & 支持 $3$、$6$、$9$ 视角输入的统一训练与评测流程 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+上述改动的总体思想可以概括为“在不改变基线主体框架的前提下，让几何监督更可信、伪监督更保守、训练节奏更平滑”。这类改进更符合本科毕业设计的工程实现路径：一方面保留基线方法中已经验证有效的主体结构，另一方面围绕具体问题进行针对性的局部增强，使方法具有明确的技术来源和可解释的改进逻辑。
+
+\section{本章小结}
+
+本章给出了本文采用的稀疏视图高斯重建方法。相较于直接沿用基线实现，本文方法主要包含三个关键设计：一是利用射线最近点和匹配置信度提升初始化质量；二是通过多源一致性策略构建更可靠的虚拟视角深度先验；三是采用延迟启用的联合优化策略稳定训练过程。上述设计共同构成了后续实验章节中的方法基础，下一章将围绕 LLFF 数据集上的定量结果与可视化结果，对该方法的有效性进行分析。

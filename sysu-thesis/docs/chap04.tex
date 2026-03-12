@@ -1,349 +1,181 @@
-\chapter{简单的使用例子}
-\label{cha:usage-example}
+\chapter{实验与结果分析}
+\label{cha:experiment}
 
-本部分将会根据毕设论文的写作需要，放置相关的例子和代码段供大家参考，方便大家的论文写作，如果更多有用的Latex使用例子也会欢迎提出PR，贡献更多的例子。
+本章围绕第 \ref{cha:method} 章所述方法在稀疏视图条件下的重建效果展开分析。实验目标主要包括三个方面：其一，考察所述方法在 LLFF 数据集上的整体性能；其二，比较不同输入视角数与输入分辨率对重建质量的影响；其三，通过逐步引入关键设计模块的方式分析置信度初始化、多源一致虚拟深度以及训练调度策略的实际作用。
 
-\section{图像的插入}
+\section{实验设置}
 
-\subsection{文中的图像}
-\begin{figure}
+\subsection{数据集与评价指标}
+
+本章所有实验均在 LLFF 数据集\cite{mildenhall2019llff} 上完成。该数据集包含多个真实场景的前向环绕拍摄序列，适合用于新视角合成与稀疏重建任务。实验中选取其中常用的 $8$ 个场景，即 \texttt{fern}、\texttt{flower}、\texttt{fortress}、\texttt{horns}、\texttt{leaves}、\texttt{orchids}、\texttt{room} 和 \texttt{trex}。
+
+评价指标采用 PSNR、SSIM 和 LPIPS。其中，PSNR 和 SSIM 越高表示重建图像与真实图像越接近，LPIPS 越低表示感知误差越小。为与已有工作中的公开评测口径保持一致，本章同时报告综合指标 AVG。对于单个测试视图，先将 PSNR 转换为误差项，再与结构误差 $\sqrt{1-\mathrm{SSIM}}$ 及 LPIPS 取几何平均，即
+\begin{equation}
+    \mathrm{AVG} =
+    \exp \left(
+    \frac{
+    \ln(10^{-\mathrm{PSNR}/10}) +
+    \ln \sqrt{1-\mathrm{SSIM}} +
+    \ln(\mathrm{LPIPS})
+    }{3}
+    \right).
+\end{equation}
+AVG 越低表示综合色彩误差、结构误差与感知误差后的整体效果越好。
+
+\subsection{实验设置与对比原则}
+
+结合第 \ref{cha:method} 章中的方法设计，为保证不同实验设置之间具有可比性，本章除输入视角数和输入分辨率外，其余训练预算与监督策略均保持一致。具体而言，初始化阶段迭代轮数设为 $1000$，主训练阶段迭代轮数设为 $2000$；输入视角数分别取 $3$、$6$ 和 $9$；输入图像分辨率采用原图的 $1/4$ 和 $1/8$；虚拟视角数量设置为 $120$，虚拟深度监督从第 $1000$ 轮开始引入，并采用 $800$ 轮的线性预热；多源一致性融合阶段要求最少有 $2$ 个源视角达成一致，相对误差阈值设置为 $0.10$。各组实验均在 $8$ 个场景上完整完成。
+
+\begin{table}[htbp]
     \centering
-    \includegraphics[width=0.5\textwidth]{image/chap04/confusion.pdf}
-    \caption{文中的图像}
-    \label{fig:image-embedding-text}
-\end{figure}
-论文主体是毕业论文的主要部分，必须言之成理，论据可靠，严格遵循本学科国际通行的学术规范。在写作上要注意结构合理、层次分明、重点突出，章节标题、公式图表符号必须规范统一。论文主体的内容根据不同学科有不同的特点，一般应包括以下几个方面： （1）毕业论文（设计）总体方案或选题的论证； （2）毕业论文（设计）各部分的设计实现，包括实验数据的获取、数据可行性及有效性的处理与分析、各部分的设计计算等； （3）对研究内容及成果的客观阐述，包括理论依据、创新见解、创造性成果及其改进与实际应用价值等； （4）论文主体的所有数据必须真实可靠，凡引用他人观点、方案、资料、数据等，无论曾否发表，无论是纸质或电子版，均应详加注释。自然科学论文应推理正确、结论清晰；人文和社会学科的论文应把握论点正确、论证充分、论据可靠，恰当运用系统分析和比较研究的方法进行模型或方案设计，注重实证研究和案例分析，根据分析结果提出建议和改进措施等。
-论文主体是毕业论文的主要部分，必须言之成理，论据可靠，严格遵循本学科国际通行的学术规范。在写作上要注意结构合理、层次分明、重点突出，章节标题、公式图表符号必须规范统一。论文主体的内容根据不同学科有不同的特点，一般应包括以下几个方面： （1）毕业论文（设计）总体方案或选题的论证； （2）毕业论文（设计）各部分的设计实现，包括实验数据的获取、数据可行性及有效性的处理与分析、各部分的设计计算等； （3）对研究内容及成果的客观阐述，包括理论依据、创新见解、创造性成果及其改进与实际应用价值等； （4）论文主体的所有数据必须真实可靠，凡引用他人观点、方案、资料、数据等，无论曾否发表，无论是纸质或电子版，均应详加注释。自然科学论文应推理正确、结论清晰；人文和社会学科的论文应把握论点正确、论证充分、论据可靠，恰当运用系统分析和比较研究的方法进行模型或方案设计，注重实证研究和案例分析，根据分析结果提出建议和改进措施等。
-
-
-
-\subsection{单张图像的插入}
-
-\begin{figure}[h]
-    \centering
-    \includegraphics[width=0.5\textwidth]{image/chap04/illustration/hole.pdf}
-    \caption{单张图像}
-    \label{fig:hole}
-\end{figure}
-
-
-\subsection{多张图像的并排插入}
-
-
-\begin{figure}[h!]%文中的Grid-LSTM模型做的语义图像分割的例子
-    \centering
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_000799.jpg}
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_002094.jpg}
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_004483.jpg}
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_003194.jpg}
-    \\
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_000799.pdf}
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_002094.pdf}
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_004483.pdf}
-    \includegraphics[width=.2\textwidth,height=.15\textwidth]{image/chap04/example/2007_003194.pdf}
-    \caption{并排的多张图像}
-    \label{fig:multi-image-example1}
-\end{figure}
-
-
-\begin{figure}[h]
-    \centering
-    \makebox[0.11\textwidth]{\scriptsize 图像}
-    \enspace
-    \makebox[0.11\textwidth]{\scriptsize 真值}
-    \enspace
-    \makebox[0.11\textwidth]{\scriptsize CNN+5LSTM\textbf{1}}
-    \enspace\thinspace
-    \makebox[0.11\textwidth]{\scriptsize CNN+5LSTM\textbf{2}}
-    \enspace\thinspace
-    \makebox[0.11\textwidth]{\scriptsize CNN+5LSTM\textbf{3}}
-    \enspace\thinspace
-    \makebox[0.11\textwidth]{\scriptsize CNN+5LSTM\textbf{4}}
-    \enspace\thinspace
-    \makebox[0.11\textwidth]{\scriptsize CNN+5LSTM\textbf{5}}\\
-    \includegraphics[width=0.11\textwidth]{image/chap04/improvement/2007_000663.jpg}
-    \enspace\thinspace %\hfill
-    \includegraphics[width=0.11\textwidth]{image/chap04/improvement/2007_000663.png}
-    \enspace\thinspace
-    \includegraphics[width=0.11\textwidth]{image/chap04/improvement/2007_000663_1.png}
-    \enspace\thinspace
-    \includegraphics[width=0.11\textwidth]{image/chap04/improvement/2007_000663_2.png}
-    \enspace\thinspace
-    \includegraphics[width=0.11\textwidth]{image/chap04/improvement/2007_000663_3.png}
-    \enspace\thinspace
-    \includegraphics[width=0.11\textwidth]{image/chap04/improvement/2007_000663_4.png}
-    \enspace\thinspace
-    \includegraphics[width=0.11\textwidth]{image/chap04/improvement/2007_000663_5.png}
-    \enspace\thinspace
-    \caption{并排的多张图像加各自的注解}
-    \label{fig:improvement}
-\end{figure}
-
-
-\subsection{两列图像的插入}
-
-\begin{figure}[h!] % image examples & compare
-    \begin{subfigure}{0.55\textwidth}
-        \makebox[0.18\textwidth]{\scriptsize Grid-5LSTM}
-        \makebox[0.18\textwidth]{\scriptsize FCN-8s\cite{long2015fully}}
-        \makebox[0.18\textwidth]{\scriptsize SDS\cite{hariharan2014simultaneous}}
-        \makebox[0.18\textwidth]{\scriptsize 真值}
-        \makebox[0.18\textwidth]{\scriptsize 图像} \\
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/my_horse.pdf}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/fcn_horse.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/sds_horse.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/gt_horse.pdf}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/im_horse.pdf}
-        \\
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/my_motor.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/fcn_motor.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/sds_motor.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/2007_005173.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/2007_005173.jpg}
-        \\
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/my_sheep.pdf}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/fcn_sheep.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/sds_sheep.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/gt_sheep.pdf}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/im_sheep.pdf}
-        \\
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/my_boat.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/fcn_boat.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/sds_boat.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/2007_004241.png}
-        \includegraphics[width=0.18\textwidth]{image/chap04/result/compare/2007_004241.jpg}
-        \caption{左边的图像}
-        \label{fig:compare1}
-    \end{subfigure}
-    \begin{subfigure}{0.4\textwidth}
-        \centering
-        %		\makebox[0.3\textwidth]{} \\
-        %		\makebox[0.3\textwidth]{} \\
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/2010_005284.jpg}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/2007_003349.jpg}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/2009_004507.jpg}
-        \\
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/2010_005284.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/2007_003349.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/2009_004507.png} \\
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/zoom_bus.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/zoom_bird.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/zoom_dog.png} \\
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/deeplab_bus.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/deeplab_bird.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/deeplab_dog.png} \\
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/my_bus.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/my_bird.png}
-        \includegraphics[width=0.25\textwidth]{image/chap04/result/compare/my_dog.png}
-        \caption{右边的图像}
-        \label{fig:compare2}
-    \end{subfigure}
-    \caption{复杂的两列对象的插入}
-    \label{fig:complex}
-\end{figure}
-
-
-\clearpage
-
-\section{表格的插入}
-
-\begin{table}[h] %voc table result
-    \centering
-    \caption{典型的实验对比表格}
-    \begin{tabular}{*{4}{c}}
+    \caption{实验设置概览}
+    \label{tab:exp-setting}
+    \begin{tabular}{p{0.30\textwidth}p{0.58\textwidth}}
         \toprule
-        Method                                & Pixel Acc.    & Mean Acc.     & Mean Iu.      \\
+        项目 & 设置 \\
         \midrule
-        Liu等人\cite{liu2011sift}             & 76.7          & -             & -             \\
-        Tighe等人\cite{tighe2013finding}      & 78.6          & 39.2          & -             \\
-        FCN-16s\cite{long2015fully}           & 85.2          & \textbf{51.7} & 39.5          \\
-        Deeplab-LargeFOV\cite{chen14semantic} & 85.6          & 51.2          & 39.7          \\
-        \midrule
-        Grid-LSTM5                            & \textbf{86.2} & 51.0          & \textbf{41.2} \\
+        数据集 & LLFF，共 $8$ 个场景 \\
+        输入视角数 & $3$、$6$、$9$ \\
+        输入分辨率 & 原图 $1/4$、原图 $1/8$ \\
+        初始化优化轮数 & $1000$ \\
+        主训练轮数 & $2000$ \\
+        虚拟视角数量 & $120$ \\
+        虚拟深度启用轮数 & 第 $1000$ 轮开始 \\
+        虚拟深度预热轮数 & $800$ \\
+        多源一致性判定条件 & 最少 $2$ 个源视角支持，相对误差阈值为 $0.10$ \\
+        评价指标 & PSNR、SSIM、LPIPS 和 AVG \\
         \bottomrule
     \end{tabular}
-    \label{tab:siftflow}
 \end{table}
 
-\begin{table}[h] %voc table result
+需要说明的是，SCGaussian\cite{peng2024scgaussian} 在论文主表中给出的 LLFF 结果对应的是 $3$ 个训练视角，因此本章仅在 $3$ 视角条件下将实验结果与其公开结果进行参照比较。考虑到公开结果与本章实验在输入分辨率、训练预算及监督细节上并不完全一致，该部分主要用于提供结果量级上的参考；涉及模块作用与实验设置影响的讨论，均以统一条件下的横向比较为依据。
+
+\section{整体定量结果}
+
+\subsection{与论文结果的 3 视角对比}
+
+\begin{table}[htbp]
     \centering
-    \caption{复杂一些的表格}
+    \caption{LLFF 数据集下 3 视角结果与 SCGaussian 论文报告值的对比}
+    \label{tab:paper-compare}
     \resizebox{\textwidth}{!}{
-        \begin{tabular}{c|*{20}{c}|c}
+        \begin{tabular}{lcccccc}
             \toprule
-            Method                    & aero          & bike          & bird          & boat          & bottle        & bus           & car           & cat           & chair         & cow           & table         & dog           & horse         & mbike         & person        & plant         & shep          & sofa          & train         & tv            & mIoU.         \\
+            方法来源 & 分辨率 & PSNR$\uparrow$ & SSIM$\uparrow$ & LPIPS$\downarrow$ & AVG$\downarrow$ & 评测场景数 \\
             \midrule
-            CNN                       & 72.6          & 29.6          & 70.2          & 53.1          & 65.1          & 81.0          & 74.3          & 79.8          & 25.0          & 64.8          & 47.8          & 69.5          & 66.2          & 65.2          & 74.2          & 42.1          & 69.6          & 38.8          & 74.4          & 58.6          & 62.5          \\
-            CNN+\textbf{1}LSTM        & 71.5          & 30.6          & 70.5          & 53.8          & 64.9          & 82.4          & 77.1          & 79.5          & 25.1          & 65.8          & 47.8          & 71.5          & 64.6          & 67.0          & 74.0          & 43.9          & 69.6          & 38.6          & 74.9          & 59.4          & 63.0          \\
-            CNN+\textbf{2}LSTM        & 76.1          & 32.6          & 72.1          & 57.0          & 65.3          & 83.6          & 75.4          & 81.7          & 24.7          & 69.3          & 47.5          & 72.3          & 68.9          & 69.5          & 74.7          & 41.5          & 69.8          & 38.3          & 77.8          & 62.1          & 64.3          \\
-            CNN+\textbf{3}LSTM        & 77.7          & 32.3          & 72.6          & 60.0          & 68.3          & 85.5          & 78.5          & 82.3          & 25.3          & 71.1          & 49.7          & 71.5          & 69.7          & 70.8          & 75.9          & 47.9          & 71.2          & 38.9          & 80.2          & 61.7          & 65.8          \\
-            CNN+\textbf{4}LSTM        & 79.1          & \textbf{33.7} & \textbf{73.6} & \textbf{62.0} & \textbf{70.4} & 85.5          & \textbf{80.9} & 83.7          & \textbf{24.1} & 70.7          & 45.7          & 73.7          & 69.6          & 72.1          & 75.6          & 47.2          & \textbf{76.0} & 37.3          & 80.5          & 62.2          & 66.4          \\
-            CNN+\textbf{5}LSTM        & \textbf{79.9} & 33.6          & \textbf{73.6} & 61.7          & 68.0          & \textbf{88.5} & \textbf{80.9} & \textbf{84.0} & 23.6          & \textbf{71.3} & \textbf{49.7} & \textbf{73.1} & \textbf{71.3} & \textbf{72.9} & \textbf{76.4} & \textbf{48.9} & 75.1          & \textbf{38.1} & \textbf{84.5} & \textbf{63.8} & \textbf{67.2} \\
-            \midrule
-            CNN+\textbf{5}LSTM$^\dag$ & 84.8          & 36.4          & 82.0          & 69.4          & 73.0          & 87.2          & 81.8          & 86.1          & 34.5          & 82.4          & 53.1          & 81.5          & 77.4          & 79.0          & 81.3          & 54.8          & 81.1          & 47.0          & 84.3          & 67.3          & 72.3          \\
+            SCGaussian 论文结果 & 论文默认设置 & 20.77 & 0.705 & 0.218 & 0.105 & 8/8 \\
+            所述方法 & $1/4$ & 18.24 & 0.593 & 0.370 & 0.161 & 8/8 \\
+            所述方法 & $1/8$ & 18.74 & 0.608 & 0.289 & 0.144 & 8/8 \\
             \bottomrule
-        \end{tabular}}
-    \label{tab:vocval}
+        \end{tabular}
+    }
 \end{table}
 
+由\autoref{tab:paper-compare} 可知，在相同 $3$ 视角条件下，$1/8$ 分辨率优于 $1/4$ 分辨率，PSNR 提升了 $0.50$，SSIM 提升了 $0.015$，LPIPS 降低了 $0.081$，AVG 降低了 $0.017$。这说明在极稀疏输入条件下，适度降低输入分辨率有助于缓和高频纹理与局部噪声对优化过程的干扰，使模型先建立较为稳定的场景骨架。
 
-\section{公式}
-\label{sec:formula}
-没有编号的公式
-\begin{align*}
-    \begin{split}
-        \label{eq:feedforward}
-        \mathbf{z}^{(l)} & = \mathbf{W}^{(l)}\mathbf{a}^{(l-1)} + \mathbf{b}^{(l)} \\
-        \mathbf{a}^{(l)} & = f(\mathbf{z}^{(l)})
-    \end{split}
-\end{align*}
-公式中含有中文
-\begin{align}
-    \begin{split}
-        \mbox{像素准确率} &= \sum_{i=1}^{n_{cl}}n_{ii} / \sum_{i=1}^{n_{cl}}t_i \\
-        \mbox{平均像素准确率} &= \frac{1}{n_{cl}} \sum_{i=1}^{n_{cl}}(n_{ii}/ t_i) \\
-        \mbox{Mean IU} &= \frac{1}{n_{cl}} \sum_{i=1}^{n_{cl}}\frac{n_{ii}}{t_i + \sum_j^{n_{cl}} n_{ji} - n_{ii}}
-    \end{split}
-\end{align}
-公式中含有矩阵
-\begin{equation}
-    \textbf{H} = \begin{bmatrix}
-        I*\mathbf{x}_i \\ \textbf{h}
-    \end{bmatrix}
-\end{equation}
-每行后面都有编号的公式
-\begin{align}
-    \frac{\partial}{\partial W_{ij}^{(l)}} J(\mathbf{W},\mathbf{b};\mathbf{x},y) & = \frac{\partial J(\mathbf{W},\mathbf{b};\mathbf{x},y)}{\partial z_i^{(l+1)}}\cdot \frac{\partial z_i^{(l+1)}}{\partial W_{ij}^{(l)}} = \delta_i^{(l+1)}a_j^{(l)} \\
-    \frac{\partial}{\partial b_i^{(l)}} J(\mathbf{W},\mathbf{b};\mathbf{x},y)    & = \frac{\partial J(\mathbf{W},\mathbf{b};\mathbf{x},y)}{\partial z_i^{(l+1)}}\cdot \frac{\partial z_i^{(l+1)}}{\partial b_i^{(l)}} = \delta_i^{(l+1)}
-\end{align}
+需要指出的是，所述结果与 SCGaussian 论文报告值之间仍然存在一定差距，其中 $3$ 视角、$1/8$ 分辨率设置下的 PSNR 仍低约 $2.03$。造成这一差异的因素可能包括输入分辨率、训练预算以及几何监督细节的不同，也反映出稀疏视图高斯重建对实验设置较为敏感。因此，后续分析不将绝对数值差异简单归结于单一设计，而主要关注统一实验条件下的相对变化趋势。
 
-\section{算法流程图}
-\label{sec:algorithm}
-\begin{algorithm}[h]
-    \KwIn{$m$个训练样本}
-    \lFor{$l=1$ \emph{\KwTo} $n_l$}{
-        初始化：$\Delta \mathbf{W}^{(l)}=0$，$\Delta \mathbf{b}^{(l)}=0$}
-    \ForEach{训练样本}{
-        \lFor{$l=1$ \emph{\KwTo} $n_l-1$}{
-            前向传播：$\mathbf{z}^{(l+1)}=\mathbf{W}^la^l+\mathbf{b}^l$,$\mathbf{a}^{(l+1)}=f(\mathbf{z}^{(l+1)})$}
-        输出误差计算：$\delta^{(n_l)} = \frac{\partial}{\partial \mathbf{z}^{(n_l)}} J(\mathbf{W},\mathbf{b};\mathbf{x},y)$\;
-        \lFor{$l=n_l-1$ \emph{\KwTo} $1$}{
-            后向传播：$\delta^{(l)} = \bigl((\mathbf{W}^{(l)})^T \delta^{(l+1)}\bigr)f'(\mathbf{z}^{(l)})$}
-        \ForAll{层l}{
-            计算梯度：$\nabla_{\mathbf{W}^{(l)}}J(\mathbf{W},\mathbf{b};\mathbf{x},y)=\delta^{(l+1)}(\mathbf{a}^{(l)})^T$ \\
-            \hspace{60pt}$\nabla_{\mathbf{b}^{(l)}}J(\mathbf{W},\mathbf{b};\mathbf{x},y)=\delta^{(l+1)}$\;
-            累加梯度：$\Delta \mathbf{W}^{(l)} \leftarrow \Delta \mathbf{W}^{(l)} + \nabla_{\mathbf{W}^{(l)}}J(\mathbf{W},\mathbf{b};\mathbf{x},y)$; \\
-            \hspace{60pt}$\Delta \mathbf{b}^{(l)} \leftarrow \Delta \mathbf{b}^{(l)} + \nabla_{\mathbf{b}^{(l)}}J(\mathbf{W},\mathbf{b};\mathbf{x},y)$\;
-        }
-    }
-    \ForAll{层$l$}{
-        更新权重：$\mathbf{W}^{(l)} \leftarrow \mathbf{W}^{(l)} - \alpha \biggl[\frac 1m \Delta \mathbf{W}^{(l)}\biggr]$ \\
-        \hspace{60pt} $\mathbf{b}^{(l)} \leftarrow \mathbf{b}^{(l)} - \alpha \biggl[\frac 1m \Delta \mathbf{b}^{(l)}\biggr]$
-    }
-    \caption{梯度下降算法}
-    \label{algo:sgd}
-\end{algorithm}
+\subsection{不同视角数和分辨率下的整体结果}
 
-\section{例子、定理与证明}
+\begin{table}[htbp]
+    \centering
+    \caption{所述方法在不同输入视角数与分辨率下的整体结果}
+    \label{tab:grid-overall}
+    \begin{tabular}{ccccccc}
+        \toprule
+            视角数 & 分辨率 & PSNR$\uparrow$ & SSIM$\uparrow$ & LPIPS$\downarrow$ & AVG$\downarrow$ & 评测场景数 \\
+        \midrule
+        $3$ & $1/4$ & 18.24 & 0.593 & 0.370 & 0.161 & 8/8 \\
+        $3$ & $1/8$ & 18.74 & 0.608 & 0.289 & 0.144 & 8/8 \\
+        $6$ & $1/4$ & 21.48 & 0.708 & 0.279 & 0.113 & 8/8 \\
+        $6$ & $1/8$ & 22.41 & 0.744 & 0.198 & 0.094 & 8/8 \\
+        $9$ & $1/4$ & 22.44 & 0.740 & 0.255 & 0.102 & 8/8 \\
+        $9$ & $1/8$ & \textbf{23.47} & \textbf{0.777} & \textbf{0.179} & \textbf{0.083} & 8/8 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-\begin{example}
-    这是一个例子, 用以验证特殊环境的字体成功更改为楷体.
-\end{example}
+\autoref{tab:grid-overall} 表明，随着输入视角数由 $3$ 增加至 $6$ 和 $9$，整体性能持续改善。以 $1/8$ 分辨率为例，$6$ 视角相较于 $3$ 视角带来了 $3.67$ 的 PSNR 提升和 $0.136$ 的 SSIM 提升，同时 LPIPS 降低了 $0.091$；当视角数继续增加到 $9$ 时，PSNR 进一步提升到 $23.47$，综合指标 AVG 下降到 $0.083$。这一现象说明，所述方法能够持续吸收新增视图提供的几何与外观信息，并在当前训练预算下保持较稳定的优化过程。
 
-\begin{theorem}[定理例子]
-    \label{the:example-theorem}
-    这是一个定理。
-\end{theorem}
+另一个较为一致的现象是，在相同视角数下，$1/8$ 分辨率均优于 $1/4$ 分辨率。三组视角设置下的 PSNR 分别额外提升了 $0.50$、$0.93$ 和 $1.03$，同时 AVG 均下降约 $0.02$。这说明，在本章采用的训练预算下，较低分辨率一方面降低了极稀疏条件下的优化难度，另一方面也减弱了虚拟深度噪声在训练中的累积传播。
 
-\begin{corollary}[推论例子]
-    \label{the:example-corollary}
-    这是一个推论。
-\end{corollary}
+若结合场景级变化进一步观察，可以发现额外视角带来的收益在结构较规整的场景中更为明显。以 $1/8$ 分辨率为例，\texttt{room} 场景的 PSNR 由 $3$ 视角时的 $21.00$ 提升至 $9$ 视角时的 $27.70$，\texttt{fortress} 由 $23.67$ 提升至 $28.15$；而 \texttt{leaves} 仅由 $12.54$ 提升至 $14.27$。该差异说明，增加输入视角能够有效缓解欠约束问题，但对于细碎纹理、自遮挡和重复结构高度集中的场景，仅依赖视角数量提升仍难以完全消除几何歧义。
 
-\begin{lemma}[引理例子]
-    \label{the:example-lemma}
-    这是一个引理。
-\end{lemma}
+\subsection{3 视角条件下的场景级结果}
 
-这里我们先给出\autoref{the:example-theorem-sysu-thesis}
+\begin{table}[htbp]
+    \centering
+    \caption{所述方法在 LLFF 数据集上 3 视角、1/8 分辨率条件下的场景级结果}
+    \label{tab:scene-3v-r8}
+    \begin{tabular}{lcccc}
+        \toprule
+        场景 & PSNR$\uparrow$ & SSIM$\uparrow$ & LPIPS$\downarrow$ & AVG$\downarrow$ \\
+        \midrule
+        fern & 20.17 & 0.672 & 0.276 & 0.117 \\
+        flower & 17.05 & 0.465 & 0.401 & 0.184 \\
+        fortress & 23.67 & 0.755 & 0.187 & 0.075 \\
+        horns & 18.38 & 0.648 & 0.298 & 0.141 \\
+        leaves & 12.54 & 0.218 & 0.515 & 0.294 \\
+        orchids & 16.12 & 0.512 & 0.261 & 0.165 \\
+        room & 21.00 & 0.826 & 0.181 & 0.086 \\
+        trex & 20.98 & 0.764 & 0.193 & 0.091 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-\begin{theorem}[中山大学毕业论文模板定理]
-    \label{the:example-theorem-sysu-thesis}
-    中山大学 \LaTeX 毕业论文模板\cite{sysu-thesis}可以用于写各种证明。
-\end{theorem}
+由\autoref{tab:scene-3v-r8} 可知，不同场景之间的重建难度差异较为明显。 \texttt{fortress}、\texttt{room} 和 \texttt{trex} 的整体表现较好，说明对于大面积平面结构较为清晰、遮挡关系相对稳定的场景，所述方法能够较好地恢复主干几何结构和主要纹理。相比之下，\texttt{leaves} 的表现最弱，PSNR 仅为 $12.54$，同时 LPIPS 和 AVG 也明显偏高，说明在枝叶密集、细碎结构较多的场景中，仅依赖极少输入视图仍难以建立稳定的几何约束。
 
-下面我们对\autoref{the:example-theorem-sysu-thesis}进行证明：
+若进一步比较 $3$ 视角下 $1/4$ 与 $1/8$ 分辨率的场景级变化，可以发现大多数场景在 $1/8$ 分辨率下获得了更稳健的结果。例如，\texttt{fern} 的 PSNR 提升了 $1.47$，\texttt{trex} 提升了 $1.11$，\texttt{fortress} 提升了 $0.70$。仅有 \texttt{flower} 场景在 PSNR 和 SSIM 上略有下降，这说明对于局部纹理重复且轮廓较细的花瓣区域，分辨率降低虽然能够减轻整体噪声，但也可能削弱局部细节的表达能力。
 
+\section{消融实验}
 
-\begin{proof}
+为了验证第 \ref{cha:method} 章所提出各项设计的实际作用，本章在 $3$ 视角、$1/8$ 分辨率这一最困难且具有代表性的设置下进行了逐步消融。消融过程从基线设置开始，依次加入保守化虚拟深度与延迟启用策略、初始化置信度映射以及多源一致性虚拟深度，并额外考察宽松回退策略对结果的影响。
 
-    下面我们开始证明：
+\begin{table}[htbp]
+    \centering
+    \caption{3 视角、1/8 分辨率条件下的模块消融结果}
+    \label{tab:ablation}
+    \begin{tabular}{lcccc}
+        \toprule
+        方法 & PSNR$\uparrow$ & SSIM$\uparrow$ & LPIPS$\downarrow$ & AVG$\downarrow$ \\
+        \midrule
+        基线设置 & 18.58 & 0.599 & 0.282 & 0.145 \\
+        加入保守化虚拟深度与延迟启用 & 18.78 & 0.605 & 0.291 & 0.144 \\
+        进一步加入初始化置信度映射 & 18.78 & 0.609 & 0.289 & 0.143 \\
+        进一步加入多源一致性虚拟深度 & \textbf{18.84} & \textbf{0.611} & \textbf{0.286} & \textbf{0.143} \\
+        加入宽松回退策略 & 18.71 & 0.607 & 0.290 & 0.145 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-    由本定理的证明可见，我可以引用\autoref{the:example-theorem}和引理\ref{the:example-corollary}以及推论\ref{the:example-lemma}来证明我这个 \LaTeX 可以用来写各种证明。 \\
+由\autoref{tab:ablation} 可知，加入保守化虚拟深度与延迟启用策略后，PSNR 由 $18.58$ 提升到 $18.78$，AVG 由 $0.145$ 下降到 $0.144$，说明在训练初期适当降低虚拟深度的干扰，有助于获得更稳定的收敛过程。不过，该阶段 LPIPS 出现了轻微上升，表明仅依靠延迟策略尚不足以稳定改善感知质量。
 
-    \autoref{the:example-theorem-sysu-thesis}得证。
-\end{proof}
+在此基础上进一步引入初始化置信度映射后，PSNR 基本保持不变，但 SSIM 由 $0.605$ 提升到 $0.609$，LPIPS 由 $0.291$ 降低到 $0.289$。这表明，将初始化阶段获得的匹配可靠性进一步传递到高斯的不透明度与尺度，有助于提升结构区域的稳定性，并抑制不可靠高斯过早主导渲染结果。
 
+进一步加入多源一致性虚拟深度后，PSNR 提升到 $18.84$，SSIM 提升到 $0.611$，LPIPS 下降到 $0.286$，说明对多源前向投影结果进行一致性筛选能够减少单源伪深度中的异常值，使虚拟深度约束更加稳定。相比之下，当一致性约束进一步放宽时，各项指标重新出现下降，这说明一旦筛选条件过于宽松，噪声深度又会重新进入训练过程，从而削弱多源筛选带来的正向作用。
 
-\section{其他的一些用法}
-\label{sec:font}
-\subsection{子章节编号}
-\label{sec:font:subsection}
-\subsubsection{更小的章节}
-\label{sec:font:subsection:subsub}
-更小的章节编号也是支持的。
+总体来看，各模块带来的绝对数值增益并不大，但改善方向基本一致。这与 $3$ 视角任务本身信息不足、性能上限受输入条件限制的特点是一致的，也说明这些设计的主要作用在于提高训练稳定性与结果鲁棒性，而非依靠单一模块产生突出的跳跃式提升。
 
-可以如此引用章节：
+\section{可视化结果分析}
 
-\begin{itemize}
-    \item \autoref{cha:usage-example}
-    \item  \autoref{sec:font}
-    \item  \autoref{sec:font:subsection}
-    \item  \autoref{sec:font:subsection:subsub}
-\end{itemize}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{image/chap04/experiment/llff_viewcount_compare.png}
+    \caption[不同输入视角数下的可视化对比]{不同输入视角数下的可视化对比。上行为 \texttt{room}，下行为 \texttt{fortress}；从左到右依次为真实图像、3 视角结果、6 视角结果和 9 视角结果。}
+    \label{fig:viewcount-compare}
+\end{figure}
 
+\autoref{fig:viewcount-compare} 选取了 \texttt{room} 和 \texttt{fortress} 两个代表性场景，二者均采用 $1/8$ 分辨率进行展示，其中上行为室内场景 \texttt{room}，下行为室外场景 \texttt{fortress}。图中可以观察到，当输入视角数由 $3$ 增加到 $6$ 和 $9$ 时，场景主结构逐渐趋于完整，边界区域的模糊与错位现象也随之减轻。对于 \texttt{room} 这类室内场景，平面区域和物体轮廓在更多输入视图的支持下更为稳定；对于 \texttt{fortress} 这类室外场景，远处结构和局部纹理也随着视角增多而更加清晰。这与\autoref{tab:grid-overall} 中的定量结果是一致的，也进一步说明增加输入视角能够有效补充几何约束。
 
-\subsection{列表的使用}
-\label{sec:font:list}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{image/chap04/experiment/llff_quality_analysis.png}
+    \caption[典型场景的渲染、深度与误差图对比]{典型成功场景与困难场景的渲染、深度和误差图可视化。上行为 \texttt{fortress}（9 视角，1/8 分辨率），下行为 \texttt{leaves}（3 视角，1/8 分辨率）；从左到右依次为真实图像、渲染结果、深度图和误差图。}
+    \label{fig:quality-analysis}
+\end{figure}
 
-这是一个无序列表
-\begin{itemize}
-    \item 引用文献\cite{long2015fully}
-    \item 引用文献作者\citeauthor{long2015fully}
-    \item 引用文献年份\citeyear{long2015fully} 
-    \item 字体{\color{red}{变红}}，\textbf{粗体}，\textit{斜体}，\underline{下划线}。
-\end{itemize}
+\autoref{fig:quality-analysis} 进一步对比了典型成功场景与困难场景之间的差异，其中上行为 \texttt{fortress} 在 $9$ 视角、$1/8$ 分辨率条件下的结果，下行为 \texttt{leaves} 在 $3$ 视角、$1/8$ 分辨率条件下的结果。对于 \texttt{fortress} 而言，渲染结果与真实图像之间保持了较高一致性，误差主要集中在少量边缘区域和深度突变位置，深度图也呈现出较好的整体连续性。相比之下，\texttt{leaves} 的误差集中在枝叶交错区域和细碎纹理区域，深度图中也能观察到较强的局部破碎现象。由此可见，对于具有大量细粒度结构、自遮挡和重复纹理的场景，所述方法虽然能够维持整体轮廓的可用性，但细节恢复仍然受限于稀疏视图提供的几何信息不足。
 
-这是一个有序列表
-\begin{enumerate}
-    \item 索引前面的\autoref{sec:formula}、图像\ref{fig:complex}、表格\ref{tab:siftflow}
-    \item 加脚注\footnote{测{\zihao{-5}试一下}脚注和URL \url{http://cs231n.github.io/transfer-learning/}}
-\end{enumerate}
+\section{本章小结}
 
-\section{代码}
-
-本模版支持在论文中插入代码片段，或直接从源码文件进行插入\footnote{请参考\url{https://www.overleaf.com/learn/latex/Code_listing}}。
-
-例如，在论文中插入代码片段的效果为：
-
-\begin{lstlisting}[
- numbers=left,
- basicstyle=\ttfamily,
- breaklines=true,
- keywordstyle=\color{SeaGreen4},
- caption=Python example,
- language=Python
-]
-for i in range(N):
-  A[i] += 1
-\end{lstlisting}
-
-也可在行内插入代码片段，例如：Python中重载加法运算符的函数为\lstinline[language=Python,keywordstyle=\color{SeaGreen4}]{__add__}。
-此外，还可直接插入代码文件，例如插入\texttt{./code/demo.cpp}的效果为：
-
-\lstinputlisting[
- basicstyle=\ttfamily,
- breaklines=true,
- keywordstyle=\color{SeaGreen4},
- language=C++
-]{code/demo.cpp}
+本章在 LLFF 数据集上系统考察了所提出方法的性能。实验结果表明，较低输入分辨率和更多输入视角均有助于改善重建质量，其中 $9$ 视角、$1/8$ 分辨率取得了最优结果；在最困难的 $3$ 视角设置下，保守化虚拟深度、初始化置信度映射和多源一致性虚拟深度均表现出一定的积极作用；可视化结果进一步说明，该方法对于结构较为清晰的场景具有较好的恢复能力，但在 \texttt{leaves} 这类高频细碎场景中仍然面临较大挑战。上述结果与第 \ref{cha:method} 章的方法设计基本一致，也为后续总结与展望提供了实验依据。

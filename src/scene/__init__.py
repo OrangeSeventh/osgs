@@ -107,6 +107,9 @@ class Scene:
                 self.train_cameras[resolution_scale],
                 v_num=args.virtual_view_count,
                 pose_r_scale=args.virtual_pose_r_scale,
+                multi_source_prior=getattr(args, "virtual_multi_source_prior", False),
+                consistency_min_views=getattr(args, "virtual_consistency_min_views", 2),
+                consistency_rel_tol=getattr(args, "virtual_consistency_rel_tol", 0.1),
                 inpaint=True,
             )
 
@@ -120,12 +123,32 @@ class Scene:
             self.gaussians.create_from_mono(scene_info.base_cameras, scene_info.match_data, self.cameras_extent)
 
     # add
-    def generateVirtualCams(self, input_cams, v_num=360, batch_size=24, use_mask=False, inpaint=False, pose_r_scale=2.0):
+    def generateVirtualCams(
+        self,
+        input_cams,
+        v_num=360,
+        batch_size=24,
+        use_mask=False,
+        inpaint=False,
+        pose_r_scale=2.0,
+        multi_source_prior=False,
+        consistency_min_views=2,
+        consistency_rel_tol=0.1,
+    ):
         print('Train view num: ', len(input_cams))
 
         if v_num <= 0:
             print("Virtual view prior disabled because virtual_view_count <= 0")
             return []
+
+        if multi_source_prior:
+            return self.generateConsistentVirtualCams(
+                input_cams,
+                v_num=v_num,
+                pose_r_scale=pose_r_scale,
+                consistency_min_views=consistency_min_views,
+                consistency_rel_tol=consistency_rel_tol,
+            )
 
         input_imgs, mvs_depths, input_extrs, input_intrs, \
         target_extrs, target_intrs = self.prepare_data(input_cams, v_num, pose_r_scale)
@@ -169,6 +192,196 @@ class Scene:
             virtual_cams.append(virtual_cam)
         return virtual_cams
 
+    def generateConsistentVirtualCams(
+        self,
+        input_cams,
+        v_num=360,
+        pose_r_scale=2.0,
+        consistency_min_views=2,
+        consistency_rel_tol=0.1,
+    ):
+        source_ids, target_extrs, target_intrs = self.prepare_virtual_targets(input_cams, v_num, pose_r_scale)
+        device_name = 'gpu0' if torch.cuda.is_available() else 'cpu'
+        device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
+        warper = Warper(device=device_name)
+
+        source_depths = torch.from_numpy(np.stack([cam.mvs_depth for cam in input_cams])).unsqueeze(1).float().to(device)
+        source_masks = torch.from_numpy(np.stack([cam.mask for cam in input_cams])).unsqueeze(1).bool().to(device)
+        source_extrs = torch.from_numpy(np.stack([getWorld2View(cam.R, cam.T) for cam in input_cams])).float().to(device)
+        source_intrs = torch.from_numpy(np.stack([cam.K for cam in input_cams])).float().to(device)
+        target_extrs_t = torch.from_numpy(target_extrs).float().to(device)
+        target_intrs_t = torch.from_numpy(target_intrs).float().to(device)
+
+        virtual_cams = []
+        valid_ratios = []
+        confidence_means = []
+        with torch.no_grad():
+            for i in tqdm(range(v_num), desc="Unseen view prior", unit="view"):
+                depth_map, mask_map, confidence_map = self.buildConsistentVirtualDepth(
+                    warper,
+                    source_depths,
+                    source_masks,
+                    source_extrs,
+                    source_intrs,
+                    target_extrs_t[i],
+                    target_intrs_t[i],
+                    consistency_min_views=consistency_min_views,
+                    consistency_rel_tol=consistency_rel_tol,
+                )
+
+                cam_id = len(input_cams) + i
+                R = target_extrs[i, :3, :3].transpose()
+                T = target_extrs[i, :3, 3]
+                focal_length_x, focal_length_y = target_intrs[i][0, 0], target_intrs[i][1, 1]
+                H, W = input_cams[0].image_height, input_cams[0].image_width
+                FovY = focal2fov(focal_length_y, H)
+                FovX = focal2fov(focal_length_x, W)
+
+                valid_ratios.append(mask_map.float().mean().item())
+                if mask_map.any():
+                    confidence_means.append(confidence_map[mask_map].mean().item())
+                else:
+                    confidence_means.append(0.0)
+
+                virtual_cam = Camera(
+                    colmap_id=None,
+                    R=R,
+                    T=T,
+                    gt_alpha_mask=None,
+                    dtumask=None,
+                    blendermask=None,
+                    FoVx=FovX,
+                    FoVy=FovY,
+                    near_far=None,
+                    height_in=None,
+                    width_in=None,
+                    image=input_cams[source_ids[i]].original_image.detach().cpu(),
+                    image_name='virtual_' + str(i),
+                    uid=cam_id,
+                    data_device='cpu',
+                    K=target_intrs[i],
+                    mvs_depth=depth_map.cpu().numpy(),
+                    mask=mask_map.cpu().numpy(),
+                    depth_confidence=confidence_map.cpu().numpy(),
+                    is_virtual=True,
+                )
+                virtual_cams.append(virtual_cam)
+
+        print(
+            "Consistent virtual prior stats:",
+            f"mean_valid_ratio={np.mean(valid_ratios):.4f}",
+            f"mean_confidence={np.mean(confidence_means):.4f}",
+            f"min_views={consistency_min_views}",
+            f"rel_tol={consistency_rel_tol}",
+        )
+        return virtual_cams
+
+    def buildConsistentVirtualDepth(
+        self,
+        warper,
+        source_depths,
+        source_masks,
+        source_extrs,
+        source_intrs,
+        target_extr,
+        target_intr,
+        consistency_min_views=2,
+        consistency_rel_tol=0.1,
+    ):
+        num_sources, _, height, width = source_depths.shape
+        target_extrs = target_extr.unsqueeze(0).repeat(num_sources, 1, 1)
+        target_intrs = target_intr.unsqueeze(0).repeat(num_sources, 1, 1)
+        trans_points = warper.compute_transformed_points(
+            source_depths,
+            source_extrs,
+            target_extrs,
+            source_intrs,
+            target_intrs,
+        )
+
+        proj_xyz = trans_points[..., :, 0]
+        proj_depths = proj_xyz[..., 2]
+        proj_xy = proj_xyz[..., :2] / (proj_depths.unsqueeze(-1) + 1e-8)
+        proj_x = torch.round(proj_xy[..., 0]).long()
+        proj_y = torch.round(proj_xy[..., 1]).long()
+
+        valid = source_masks.squeeze(1)
+        valid = valid & torch.isfinite(proj_depths) & (proj_depths > 1e-6)
+        valid = valid & (proj_x >= 0) & (proj_x < width) & (proj_y >= 0) & (proj_y < height)
+
+        warped_depths = []
+        warped_masks = []
+        flat_size = height * width
+        inf = torch.full((flat_size,), float("inf"), device=source_depths.device)
+        for src_idx in range(num_sources):
+            flat_depth = inf.clone()
+            if valid[src_idx].any():
+                flat_idx = (proj_y[src_idx][valid[src_idx]] * width + proj_x[src_idx][valid[src_idx]]).reshape(-1)
+                flat_depth.scatter_reduce_(
+                    0,
+                    flat_idx,
+                    proj_depths[src_idx][valid[src_idx]].reshape(-1),
+                    reduce="amin",
+                    include_self=True,
+                )
+            depth_map = flat_depth.view(height, width)
+            mask_map = torch.isfinite(depth_map)
+            warped_depths.append(torch.where(mask_map, depth_map, torch.zeros_like(depth_map)))
+            warped_masks.append(mask_map)
+
+        stacked_depths = torch.stack(warped_depths, dim=0)
+        stacked_masks = torch.stack(warped_masks, dim=0)
+        if not stacked_masks.any():
+            zero_depth = torch.zeros((height, width), device=source_depths.device)
+            zero_mask = torch.zeros((height, width), dtype=torch.bool, device=source_depths.device)
+            zero_conf = torch.zeros((height, width), device=source_depths.device)
+            return zero_depth, zero_mask, zero_conf
+
+        depth_nan = stacked_depths.masked_fill(~stacked_masks, float("nan"))
+        median_depth = torch.nanmedian(depth_nan, dim=0).values
+        median_valid = torch.isfinite(median_depth) & (median_depth > 1e-6)
+        rel_error = torch.abs(stacked_depths - median_depth.unsqueeze(0)) / (median_depth.unsqueeze(0) + 1e-6)
+        inlier_masks = stacked_masks & median_valid.unsqueeze(0) & torch.isfinite(rel_error) & (rel_error <= consistency_rel_tol)
+        inlier_count = inlier_masks.sum(dim=0)
+        valid_count = stacked_masks.sum(dim=0)
+
+        inlier_depth_sum = (stacked_depths * inlier_masks.float()).sum(dim=0)
+        valid_depth_sum = (stacked_depths * stacked_masks.float()).sum(dim=0)
+        final_depth = torch.where(
+            inlier_count > 0,
+            inlier_depth_sum / inlier_count.clamp_min(1).float(),
+            valid_depth_sum / valid_count.clamp_min(1).float(),
+        )
+
+        inlier_min = stacked_depths.masked_fill(~inlier_masks, float("inf")).amin(dim=0)
+        inlier_max = stacked_depths.masked_fill(~inlier_masks, 0.0).amax(dim=0)
+        spread = torch.where(
+            inlier_count > 1,
+            (inlier_max - inlier_min) / (final_depth + 1e-6),
+            torch.zeros_like(final_depth),
+        )
+
+        confidence = torch.where(
+            valid_count > 0,
+            inlier_count.float() / float(num_sources),
+            torch.zeros_like(final_depth),
+        )
+        confidence = confidence * torch.exp(-spread / max(float(consistency_rel_tol), 1e-6))
+        if consistency_min_views > 1:
+            confidence = confidence * torch.clamp(
+                inlier_count.float() / float(consistency_min_views),
+                max=1.0,
+            )
+
+        confidence = torch.where(
+            torch.isfinite(final_depth) & (final_depth > 1e-6),
+            confidence.clamp(0.0, 1.0),
+            torch.zeros_like(confidence),
+        )
+        final_mask = confidence > 1e-6
+        final_depth = torch.where(final_mask, final_depth, torch.zeros_like(final_depth))
+        return final_depth, final_mask, confidence
+
     # add
     def prepare_data(self, input_cams, v_num, pose_r_scale=2.0):
         # choose one source view randomly
@@ -188,6 +401,15 @@ class Scene:
         target_intrs = torch.from_numpy(np.stack([input_cams[0].K] * len(ids)))  # same intrinsics
 
         return input_imgs.cpu(), mvs_depths.cpu(), input_extrs, input_intrs, target_extrs, target_intrs
+
+    def prepare_virtual_targets(self, input_cams, v_num, pose_r_scale=2.0):
+        source_ids = np.random.choice(len(input_cams), v_num, replace=True)
+        input_extrs = np.stack([getWorld2View(cam.R, cam.T) for cam in input_cams])
+        bounds = np.stack([cam.bds for cam in input_cams])
+        target_poses = generate_pseudo_poses_llff(input_extrs, bounds, n_poses=v_num, r_scale=pose_r_scale)
+        target_extrs = np.stack([np.linalg.inv(target_poses[i]) for i in range(target_poses.shape[0])]).astype(np.float32)
+        target_intrs = np.stack([input_cams[0].K] * v_num).astype(np.float32)
+        return source_ids, target_extrs, target_intrs
 
     def save(self, iteration):
         point_cloud_path = os.path.join(self.model_path, "point_cloud/iteration_{}".format(iteration))

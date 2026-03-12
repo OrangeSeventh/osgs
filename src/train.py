@@ -47,12 +47,18 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     iter_start = torch.cuda.Event(enable_timing = True)
     iter_end = torch.cuda.Event(enable_timing = True)
 
-    def masked_relative_depth_loss(rendered_depth, target_depth, target_mask=None):
+    def masked_relative_depth_loss(rendered_depth, target_depth, target_mask=None, target_weight=None):
         if target_depth is None:
             return None
 
         if target_depth.ndim == 3:
             target_depth = target_depth.squeeze(0)
+
+        if target_mask is not None and target_mask.ndim == 3:
+            target_mask = target_mask.squeeze(0)
+
+        if target_weight is not None and target_weight.ndim == 3:
+            target_weight = target_weight.squeeze(0)
 
         valid_mask = torch.isfinite(target_depth) & (target_depth > 1e-6)
         if target_mask is not None:
@@ -61,7 +67,15 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         if not valid_mask.any():
             return None
 
-        return torch.mean(torch.abs(rendered_depth[valid_mask] - target_depth[valid_mask]) / (target_depth[valid_mask] + 1e-6))
+        rel_error = torch.abs(rendered_depth[valid_mask] - target_depth[valid_mask]) / (target_depth[valid_mask] + 1e-6)
+        if target_weight is not None:
+            weights = target_weight[valid_mask].float().clamp(min=0.0)
+            positive_mask = weights > 1e-6
+            if not positive_mask.any():
+                return None
+            return (rel_error[positive_mask] * weights[positive_mask]).sum() / (weights[positive_mask].sum() + 1e-6)
+
+        return torch.mean(rel_error)
 
     def get_virtual_depth_weight(iteration):
         if opt.lambda_virtual_depth <= 0:
@@ -219,7 +233,15 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             rendered_depth_unseen = render_pkg_unseen["rendered_depth"].squeeze()
             pseudo_depth = torch.from_numpy(viewpoint_cam_unseen.mvs_depth).cuda()
             pseudo_mask = torch.from_numpy(viewpoint_cam_unseen.mask).cuda() if viewpoint_cam_unseen.mask is not None else None
-            virtual_depth_loss = masked_relative_depth_loss(rendered_depth_unseen, pseudo_depth, pseudo_mask)
+            pseudo_confidence = None
+            if getattr(viewpoint_cam_unseen, "depth_confidence", None) is not None:
+                pseudo_confidence = torch.from_numpy(viewpoint_cam_unseen.depth_confidence).cuda()
+            virtual_depth_loss = masked_relative_depth_loss(
+                rendered_depth_unseen,
+                pseudo_depth,
+                pseudo_mask,
+                pseudo_confidence,
+            )
             if virtual_depth_loss is not None:
                 loss = loss + virtual_depth_weight * virtual_depth_loss
 

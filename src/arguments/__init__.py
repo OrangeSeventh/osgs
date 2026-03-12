@@ -60,6 +60,9 @@ class ModelParams(ParamGroup):
         self.n_sparse = 3
         self.virtual_view_count = 360
         self.virtual_pose_r_scale = 2.0
+        self.virtual_multi_source_prior = False
+        self.virtual_consistency_min_views = 2
+        self.virtual_consistency_rel_tol = 0.1
         super().__init__(parser, "Loading Parameters", sentinel)
 
     def extract(self, args):

@@ -19,7 +19,8 @@ import torch.nn.functional as F
 class Camera(nn.Module):
     def __init__(self, colmap_id, R, T, FoVx, FoVy, image, gt_alpha_mask,
                  image_name, uid, dtumask, near_far, blendermask, height_in, width_in,
-                 trans=np.array([0.0, 0.0, 0.0]), scale=1.0, K=None, is_virtual=False, bds=None, mvs_depth=None, mask=None, data_device = "cuda"
+                 trans=np.array([0.0, 0.0, 0.0]), scale=1.0, K=None, is_virtual=False, bds=None, mvs_depth=None, mask=None,
+                 depth_confidence=None, data_device = "cuda"
                  ):
         super(Camera, self).__init__()
 
@@ -59,6 +60,7 @@ class Camera(nn.Module):
         # mvs
         self.mvs_depth = mvs_depth
         self.mask = mask
+        self.depth_confidence = depth_confidence
 
 
         self.zfar = 100.0

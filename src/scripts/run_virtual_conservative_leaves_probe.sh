@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LLFF_ROOT="/home/xy3/proj/cjf-bs/nerf_llff_data"
 OUTPUT_ROOT="/home/xy3/proj/cjf-bs/output/virtual_conservative_leaves_probe"
 SCENES=(leaves)
-EXPERIMENTS=(baseline cons60d800 cons120d1000 cons120d1000_icinit)
+EXPERIMENTS=(baseline cons60d800 cons120d1000 cons120d1000_icinit cons120d1000_icinit_msrc)
 RESOLUTION=8
 N_SPARSE=3
 MVS_CONFIG="./mvs_modules/configs/config_mvsformer.json"
@@ -25,12 +25,14 @@ usage() {
   cons120d1000   120 个虚拟视角, r_scale=1.5, 虚拟深度从 1000 iter 开始并在 800 iter 内升满
   cons120d1000_icinit
                  在 cons120d1000 基础上，把初始化置信度传递到初始 opacity/scale
+  cons120d1000_icinit_msrc
+                 在 cons120d1000_icinit 基础上，改成多源一致虚拟深度并用一致性置信度加权
 
 选项:
   --llff-root PATH        LLFF 数据根目录
   --output-root PATH      输出根目录
   --scenes "a b"          覆盖默认场景，默认 leaves
-  --experiments "..."     选择实验子集: baseline cons60d800 cons120d1000 cons120d1000_icinit
+  --experiments "..."     选择实验子集: baseline cons60d800 cons120d1000 cons120d1000_icinit cons120d1000_icinit_msrc
   --resolution INT        默认 8
   --n-sparse INT          默认 3
   -h, --help              显示帮助
@@ -108,6 +110,9 @@ build_train_args() {
       ;;
     cons120d1000_icinit)
       echo "--virtual_view_count 120 --virtual_pose_r_scale 1.5 --virtual_depth_start_iter 1000 --virtual_depth_warmup_iters 800 --init_conf_aware_primitives --init_conf_opacity_min 0.05 --init_conf_opacity_max 0.22 --init_conf_scale_mult_min 0.8 --init_conf_scale_mult_max 1.2"
+      ;;
+    cons120d1000_icinit_msrc)
+      echo "--virtual_view_count 120 --virtual_pose_r_scale 1.5 --virtual_depth_start_iter 1000 --virtual_depth_warmup_iters 800 --init_conf_aware_primitives --init_conf_opacity_min 0.05 --init_conf_opacity_max 0.22 --init_conf_scale_mult_min 0.8 --init_conf_scale_mult_max 1.2 --virtual_multi_source_prior --virtual_consistency_min_views 2 --virtual_consistency_rel_tol 0.10"
       ;;
     *)
       echo "[error] 未知实验名: ${exp_name}" >&2

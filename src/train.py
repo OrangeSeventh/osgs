@@ -248,10 +248,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 print("\n[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
 
-            # add opacity reg
-            # if iteration > opt.densify_from_iter:
-            #     opt.densify_until_iter = opt.iterations
-            #     gaussians.opacity_decay(factor=args.opacity_decay_factor)
+            # Binocular3DGS-style opacity decay: keep densifying while gradually
+            # fading stale Gaussians after the warmup stage.
+            if args.binocular_opacity_decay and iteration > args.binocular_opacity_decay_start_iter:
+                opt.densify_until_iter = opt.iterations
+                gaussians.opacity_decay(factor=args.opacity_decay_factor)
 
             # Densification
             if iteration < opt.densify_until_iter:
@@ -370,8 +371,12 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--start_checkpoint", type=str, default = None)
 
-    parser.add_argument("--opacity_decay", action="store_true", default=True)
+    parser.add_argument("--opacity_decay", dest="opacity_decay", action="store_true")
+    parser.add_argument("--no_opacity_decay", dest="opacity_decay", action="store_false")
     parser.add_argument("--opacity_decay_factor", type=float, default=0.995)
+    parser.add_argument("--binocular_opacity_decay", action="store_true", default=False)
+    parser.add_argument("--binocular_opacity_decay_start_iter", type=int, default=500)
+    parser.set_defaults(opacity_decay=True)
 
     args = parser.parse_args(sys.argv[1:])
     args.save_iterations.append(args.iterations)

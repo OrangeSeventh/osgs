@@ -103,7 +103,12 @@ class Scene:
             self.test_cameras[resolution_scale] = cameraList_from_camInfos(scene_info.test_cameras, resolution_scale, args)
 
             # print(self.train_cameras[resolution_scale][0].K is None)
-            self.virtual_cameras[resolution_scale] = self.generateVirtualCams(self.train_cameras[resolution_scale], v_num=360, inpaint=True)
+            self.virtual_cameras[resolution_scale] = self.generateVirtualCams(
+                self.train_cameras[resolution_scale],
+                v_num=args.virtual_view_count,
+                pose_r_scale=args.virtual_pose_r_scale,
+                inpaint=True,
+            )
 
         if self.loaded_iter:
             self.gaussians.load_ply(os.path.join(self.model_path,
@@ -115,11 +120,15 @@ class Scene:
             self.gaussians.create_from_mono(scene_info.base_cameras, scene_info.match_data, self.cameras_extent)
 
     # add
-    def generateVirtualCams(self, input_cams, v_num=360, batch_size=24, use_mask=False, inpaint=False):
+    def generateVirtualCams(self, input_cams, v_num=360, batch_size=24, use_mask=False, inpaint=False, pose_r_scale=2.0):
         print('Train view num: ', len(input_cams))
 
+        if v_num <= 0:
+            print("Virtual view prior disabled because virtual_view_count <= 0")
+            return []
+
         input_imgs, mvs_depths, input_extrs, input_intrs, \
-        target_extrs, target_intrs = self.prepare_data(input_cams, v_num)
+        target_extrs, target_intrs = self.prepare_data(input_cams, v_num, pose_r_scale)
         # split into batches
         input_batches = create_batches(input_imgs, mvs_depths, input_extrs, input_intrs, batch_size=batch_size)
         target_batches = create_batches(target_intrs, target_extrs, batch_size=batch_size)
@@ -128,7 +137,7 @@ class Scene:
         warped_depths = []
         with torch.no_grad():
             for (input_imgs_batch, mvs_depths_batch, input_extrs_batch, input_intrs_batch), (target_intrs_batch, target_extrs_batch) \
-                in tqdm(zip(input_batches, target_batches), desc="Unseen view prior", unit="batch", total=int(v_num / batch_size)):
+                in tqdm(zip(input_batches, target_batches), desc="Unseen view prior", unit="batch", total=len(input_batches)):
                 torch.cuda.empty_cache()
                 warped_depth = warper.forward_warp(input_imgs_batch, mvs_depths_batch, input_extrs_batch, target_extrs_batch, input_intrs_batch, target_intrs_batch)
                 warped_depths.append(warped_depth.cpu())
@@ -161,7 +170,7 @@ class Scene:
         return virtual_cams
 
     # add
-    def prepare_data(self, input_cams, v_num):
+    def prepare_data(self, input_cams, v_num, pose_r_scale=2.0):
         # choose one source view randomly
         ids = np.random.choice(len(input_cams), v_num, replace=True)
         input_imgs = torch.stack([input_cams[id].original_image for id in ids])
@@ -172,7 +181,7 @@ class Scene:
         # generate random poses for unseen views
 
         bds = np.stack([cam.bds for cam in input_cams])
-        target_poses = torch.from_numpy(generate_pseudo_poses_llff(input_extrs, bds, n_poses=v_num))
+        target_poses = torch.from_numpy(generate_pseudo_poses_llff(input_extrs, bds, n_poses=v_num, r_scale=pose_r_scale))
 
 
         target_extrs = torch.from_numpy(np.stack([np.linalg.inv(target_poses[i]) for i in range(target_poses.shape[0])]))

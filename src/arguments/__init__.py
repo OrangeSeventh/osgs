@@ -58,6 +58,8 @@ class ModelParams(ParamGroup):
         # add
         self.mvs_config =  './mvs_modules/configs/config_mvsformer_dtuless_BD.json'
         self.n_sparse = 3
+        self.virtual_view_count = 360
+        self.virtual_pose_r_scale = 2.0
         super().__init__(parser, "Loading Parameters", sentinel)
 
     def extract(self, args):
@@ -99,6 +101,8 @@ class OptimizationParams(ParamGroup):
         self.lambda_virtual_depth = 0.01
         self.lambda_render_match = 0.1
         self.render_match_until_iter = 1_500
+        self.virtual_depth_start_iter = 0
+        self.virtual_depth_warmup_iters = 0
         self.init_lambda_depth = 0.6
         self.init_lambda_reproj = 0.4
         self.init_min_ray_angle_deg = 1.5

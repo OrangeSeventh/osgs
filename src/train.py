@@ -63,6 +63,21 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         return torch.mean(torch.abs(rendered_depth[valid_mask] - target_depth[valid_mask]) / (target_depth[valid_mask] + 1e-6))
 
+    def get_virtual_depth_weight(iteration):
+        if opt.lambda_virtual_depth <= 0:
+            return 0.0
+
+        start_iter = max(0, getattr(opt, "virtual_depth_start_iter", 0))
+        if iteration < start_iter:
+            return 0.0
+
+        warmup_iters = max(0, getattr(opt, "virtual_depth_warmup_iters", 0))
+        if warmup_iters == 0:
+            return opt.lambda_virtual_depth
+
+        ramp = min(1.0, float(iteration - start_iter + 1) / float(warmup_iters))
+        return opt.lambda_virtual_depth * ramp
+
     # init stage
     gaussians.training_setup_init(opt)
     ema_loss_for_log = 0.0
@@ -194,7 +209,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if real_depth_loss is not None:
                 loss = loss + opt.lambda_real_depth * real_depth_loss
 
-        if opt.lambda_virtual_depth > 0 and iteration % opt.reg_interval == 0:
+        virtual_depth_weight = get_virtual_depth_weight(iteration)
+        virtual_cameras = scene.getVirtualCameras()
+        if virtual_depth_weight > 0 and iteration % opt.reg_interval == 0 and len(virtual_cameras) > 0:
+            if not unseen_viewpoint_stack:
+                unseen_viewpoint_stack = virtual_cameras.copy()
             viewpoint_cam_unseen = unseen_viewpoint_stack.pop(randint(0, len(unseen_viewpoint_stack)-1))
             render_pkg_unseen = render(viewpoint_cam_unseen, gaussians, pipe, bg)
             rendered_depth_unseen = render_pkg_unseen["rendered_depth"].squeeze()
@@ -202,7 +221,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             pseudo_mask = torch.from_numpy(viewpoint_cam_unseen.mask).cuda() if viewpoint_cam_unseen.mask is not None else None
             virtual_depth_loss = masked_relative_depth_loss(rendered_depth_unseen, pseudo_depth, pseudo_mask)
             if virtual_depth_loss is not None:
-                loss = loss + opt.lambda_virtual_depth * virtual_depth_loss
+                loss = loss + virtual_depth_weight * virtual_depth_loss
 
 
 

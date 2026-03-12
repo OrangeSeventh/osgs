@@ -71,6 +71,12 @@ class GaussianModel:
         self.init_min_ray_angle_deg = 1.5
         self.init_gap_ratio_sigma = 0.05
         self.init_min_conf = 0.05
+        self.init_conf_aware_primitives = False
+        self.init_score_keep_threshold = 0.1
+        self.init_conf_opacity_min = 0.05
+        self.init_conf_opacity_max = 0.2
+        self.init_conf_scale_mult_min = 0.85
+        self.init_conf_scale_mult_max = 1.15
         self.setup_functions()
 
     def capture(self):
@@ -418,6 +424,11 @@ class GaussianModel:
         gap_conf = torch.exp(-gap_ratio / max(self.init_gap_ratio_sigma, 1e-6))
 
         return angle_conf, gap_conf
+
+    def score_to_init_confidence(self, scores):
+        threshold = max(float(self.init_score_keep_threshold), 1e-6)
+        conf = 1.0 - torch.clamp(scores / threshold, min=0.0, max=1.0)
+        return conf
     
     def get_matchloss_from_relative_depth(self, cam0, depth0, cam1, depth1, loss_state):
         intr0, w2c0, img_name0 = cam0.intr, cam0.w2c, cam0.image_name
@@ -630,6 +641,7 @@ class GaussianModel:
         rayos = []
         rayds = []
         zvals = []
+        init_confidences = []
         
         exist_keys = []
         
@@ -649,8 +661,11 @@ class GaussianModel:
                 # if key1 in exist_keys:
                 #     continue
                 
+                selected_scores = None
                 if min_loss_state is not None:
-                    vmask = min_loss_state[key][key1] < 0.1 #0.001
+                    pair_scores = min_loss_state[key][key1]
+                    vmask = pair_scores < self.init_score_keep_threshold
+                    selected_scores = pair_scores[vmask]
                 else:
                     vmask = torch.ones_like(v["rays_o"][..., 0]) > 0
                 # print("vmask.num:", vmask.float().sum())
@@ -672,6 +687,11 @@ class GaussianModel:
                 rayos.append(rayso)
                 rayds.append(raysd)
                 zvals.append(z_val)
+                if self.init_conf_aware_primitives:
+                    if selected_scores is not None:
+                        init_confidences.append(self.score_to_init_confidence(selected_scores).reshape(-1))
+                    else:
+                        init_confidences.append(torch.ones_like(z_val.reshape(-1)))
                 view_num_points += z_val.shape[0]
             
             sparse_depths.append(sparse_depth)
@@ -691,6 +711,7 @@ class GaussianModel:
         rayos = torch.cat(rayos)
         rayds = torch.cat(rayds)
         zvals = torch.cat(zvals)
+        init_confidences = torch.cat(init_confidences) if self.init_conf_aware_primitives and len(init_confidences) > 0 else None
         
         fused_color = RGB2SH(colors)
         features = torch.zeros((fused_color.shape[0], 3, (self.max_sh_degree + 1) ** 2)).float().cuda()
@@ -700,11 +721,32 @@ class GaussianModel:
         print("Number of points at initialisation : ", zvals.shape[0])
 
         dist2 = torch.clamp_min(distCUDA2(points), 0.0000001)
-        scales = torch.log(torch.sqrt(dist2))[...,None].repeat(1, 3)
+        base_scales = torch.sqrt(dist2)[..., None].repeat(1, 3)
+        if init_confidences is not None:
+            init_confidences = init_confidences.clamp(0.0, 1.0).unsqueeze(-1)
+            scale_mult = self.init_conf_scale_mult_max - init_confidences * (
+                self.init_conf_scale_mult_max - self.init_conf_scale_mult_min
+            )
+            scales = torch.log(base_scales * scale_mult)
+        else:
+            scales = torch.log(base_scales)
         rots = torch.zeros((zvals.shape[0], 4), device="cuda")
         rots[:, 0] = 1
 
-        opacities = inverse_sigmoid(0.1 * torch.ones((zvals.shape[0], 1), dtype=torch.float, device="cuda"))
+        if init_confidences is not None:
+            opacity_probs = self.init_conf_opacity_min + init_confidences * (
+                self.init_conf_opacity_max - self.init_conf_opacity_min
+            )
+            opacity_probs = opacity_probs.clamp(1e-4, 1.0 - 1e-4)
+            opacities = inverse_sigmoid(opacity_probs)
+            print(
+                "Init confidence stats:",
+                f"mean={init_confidences.mean().item():.4f}",
+                f"min={init_confidences.min().item():.4f}",
+                f"max={init_confidences.max().item():.4f}",
+            )
+        else:
+            opacities = inverse_sigmoid(0.1 * torch.ones((zvals.shape[0], 1), dtype=torch.float, device="cuda"))
 
         # self._xyz = nn.Parameter(fused_point_cloud.requires_grad_(True))
         self._zval = nn.Parameter(zvals.requires_grad_(True))
@@ -736,6 +778,12 @@ class GaussianModel:
             self.init_min_ray_angle_deg = getattr(training_args, "init_min_ray_angle_deg", self.init_min_ray_angle_deg)
             self.init_gap_ratio_sigma = getattr(training_args, "init_gap_ratio_sigma", self.init_gap_ratio_sigma)
             self.init_min_conf = getattr(training_args, "init_min_conf", self.init_min_conf)
+            self.init_conf_aware_primitives = getattr(training_args, "init_conf_aware_primitives", self.init_conf_aware_primitives)
+            self.init_score_keep_threshold = getattr(training_args, "init_score_keep_threshold", self.init_score_keep_threshold)
+            self.init_conf_opacity_min = getattr(training_args, "init_conf_opacity_min", self.init_conf_opacity_min)
+            self.init_conf_opacity_max = getattr(training_args, "init_conf_opacity_max", self.init_conf_opacity_max)
+            self.init_conf_scale_mult_min = getattr(training_args, "init_conf_scale_mult_min", self.init_conf_scale_mult_min)
+            self.init_conf_scale_mult_max = getattr(training_args, "init_conf_scale_mult_max", self.init_conf_scale_mult_max)
 
         l_init = []
         print("len(self.view_gs):", len(self.view_gs))

@@ -103,6 +103,12 @@ class OptimizationParams(ParamGroup):
         self.render_match_until_iter = 1_500
         self.virtual_depth_start_iter = 0
         self.virtual_depth_warmup_iters = 0
+        self.init_conf_aware_primitives = False
+        self.init_score_keep_threshold = 0.1
+        self.init_conf_opacity_min = 0.05
+        self.init_conf_opacity_max = 0.2
+        self.init_conf_scale_mult_min = 0.85
+        self.init_conf_scale_mult_max = 1.15
         self.init_lambda_depth = 0.6
         self.init_lambda_reproj = 0.4
         self.init_min_ray_angle_deg = 1.5

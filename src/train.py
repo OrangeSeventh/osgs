@@ -64,7 +64,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         return torch.mean(torch.abs(rendered_depth[valid_mask] - target_depth[valid_mask]) / (target_depth[valid_mask] + 1e-6))
 
     # init stage
-    gaussians.training_setup_init()
+    gaussians.training_setup_init(opt)
     ema_loss_for_log = 0.0
     viewpoint_stack = scene.getTrainCameras().copy()
     progress_bar = tqdm(range(0, 1000), desc="Init progress")

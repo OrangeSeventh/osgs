@@ -66,6 +66,11 @@ class GaussianModel:
         self.optimizer = None
         self.percent_dense = 0
         self.spatial_lr_scale = 0
+        self.init_lambda_depth = 0.6
+        self.init_lambda_reproj = 0.4
+        self.init_min_ray_angle_deg = 1.5
+        self.init_gap_ratio_sigma = 0.05
+        self.init_min_conf = 0.05
         self.setup_functions()
 
     def capture(self):
@@ -264,7 +269,7 @@ class GaussianModel:
         keys = list(self.view_gs.keys())
         loss_state = {}
         
-        match_loss = 0
+        match_loss = torch.tensor(0.0, device=self.view_gs[keys[0]]["intr"].device)
         
         for ik, key0 in enumerate(keys[:-1]):
             for key1 in keys[ik+1:]:
@@ -280,10 +285,6 @@ class GaussianModel:
                 raysd0 = self.view_gs[key0]["match_infos"][key1]["rays_d"]
                 zvald0 = self.view_gs[key0]["match_infos"][key1]["z_val"]
                 
-                # 没用到
-                cam_rays_d0  = self.view_gs[key0]["match_infos"][key1]["cam_rays_d"]
-                depth0 = zvald0.squeeze(-1) * cam_rays_d0[:, 2]
-                
                 uv0 = self.view_gs[key0]["match_infos"][key1]["uv"].permute(1, 0)
                 mask0 = self.view_gs[key0]["match_infos"][key1]["blender_mask"]
                 
@@ -291,14 +292,11 @@ class GaussianModel:
                 raysd1 = self.view_gs[key1]["match_infos"][key0]["rays_d"]
                 zvald1 = self.view_gs[key1]["match_infos"][key0]["z_val"]
                 
-                #
-                cam_rays_d1  = self.view_gs[key1]["match_infos"][key0]["cam_rays_d"]
-                depth1 = zvald1.squeeze(-1) * cam_rays_d1[:, 2]
-                
                 uv1 = self.view_gs[key1]["match_infos"][key0]["uv"].permute(1, 0)
                 mask1 = self.view_gs[key1]["match_infos"][key0]["blender_mask"]
                 
                 valid_mask = (mask0 * mask1) > 0
+                norm_wh = torch.tensor([width, height]).type_as(uv0).reshape(2, 1)
                 
                 # 世界坐标系中的点坐标
                 world_pts0 = (rayso0 + raysd0 * zvald0).permute(1, 0)
@@ -310,13 +308,8 @@ class GaussianModel:
                 src_gt_depth = torch.linalg.norm(rayso0 - src_ps, dim=1)
                 dst_gt_depth = torch.linalg.norm(rayso1 - dst_ps, dim=1)
                 
-                # print('zvald0.shape', zvald0.permute(1, 0).squeeze(0).shape)
-                # print('src_gt_depth.shape',src_gt_depth.shape)
-                
-                src_depth_losses = torch.abs(zvald0.permute(1, 0).squeeze(0) - src_gt_depth) 
-                dst_depth_losses = torch.abs(zvald1.permute(1, 0).squeeze(0) - dst_gt_depth)
-            
-                relative_depth_loss = src_depth_losses + dst_depth_losses
+                src_depth_losses = torch.abs(zvald0.permute(1, 0).squeeze(0) - src_gt_depth) / (src_gt_depth + 1e-6)
+                dst_depth_losses = torch.abs(zvald1.permute(1, 0).squeeze(0) - dst_gt_depth) / (dst_gt_depth + 1e-6)
                 
                 ####### add ###########
                 
@@ -337,24 +330,40 @@ class GaussianModel:
                 xy_1to0 = xyz_1to0[:2] / (xyz_1to0[2:] + 1e-8)
                 mask_1to0 = (xy_1to0[0] > 0) & (xy_1to0[0] < width) & (xy_1to0[1] > 0) & (xy_1to0[1] < height)
                 
-                # match_loss = (((xy_0to1 - xy1).abs()[:, mask_0to1]/ torch.tensor([width, height]).type_as(xy1).reshape(2, 1)).mean() + ((xy_1to0 - xy0).abs()[:, mask_1to0]) / torch.tensor([width, height]).type_as(xy1).reshape(2, 1))
-                
-                # ml_0t1 = ((xy_0to1 - uv1).abs() / torch.tensor([width, height]).type_as(uv1).reshape(2, 1)).mean(dim=0) # * 0.5  + src_depth_losses * 0.5
-                # ml_1t0 = ((xy_1to0 - uv0).abs() / torch.tensor([width, height]).type_as(uv0).reshape(2, 1)).mean(dim=0) # * 0.5 + dst_depth_losses * 0.5
-                
-                # print('ml_0t1.shape', ml_0t1.shape)
+                reproj_loss_0 = ((xy_0to1 - uv1).abs() / norm_wh).mean(dim=0)
+                reproj_loss_1 = ((xy_1to0 - uv0).abs() / norm_wh).mean(dim=0)
+
+                angle_conf, gap_conf = self.get_init_match_confidence(
+                    raysd0,
+                    raysd1,
+                    src_ps,
+                    dst_ps,
+                    src_gt_depth,
+                    dst_gt_depth,
+                )
+                pair_conf = angle_conf * gap_conf
+
+                score_0 = self.init_lambda_depth * src_depth_losses + self.init_lambda_reproj * reproj_loss_0
+                score_1 = self.init_lambda_depth * dst_depth_losses + self.init_lambda_reproj * reproj_loss_1
+
+                valid_mask_0 = valid_mask & mask_0to1 & torch.isfinite(score_0) & (pair_conf >= self.init_min_conf)
+                valid_mask_1 = valid_mask & mask_1to0 & torch.isfinite(score_1) & (pair_conf >= self.init_min_conf)
+                invalid_fill_0 = torch.full_like(score_0, 1e3)
+                invalid_fill_1 = torch.full_like(score_1, 1e3)
                 
                 if key0 not in loss_state:
                     loss_state[key0] = {}
                 if key1 not in loss_state:
                     loss_state[key1] = {}
-                loss_state[key0][key1] = src_depth_losses
-                loss_state[key1][key0] = dst_depth_losses
-                
-                # match_loss += ml_0t1[valid_mask].mean() + ml_1t0[valid_mask].mean()
-                
-                match_loss += relative_depth_loss[valid_mask].mean()
-                # match_loss += ml_0t1.mean() + ml_1t0.mean()
+                loss_state[key0][key1] = torch.where(valid_mask_0, score_0, invalid_fill_0)
+                loss_state[key1][key0] = torch.where(valid_mask_1, score_1, invalid_fill_1)
+
+                if valid_mask_0.any():
+                    weights_0 = pair_conf[valid_mask_0]
+                    match_loss += (score_0[valid_mask_0] * weights_0).sum() / (weights_0.sum() + 1e-8)
+                if valid_mask_1.any():
+                    weights_1 = pair_conf[valid_mask_1]
+                    match_loss += (score_1[valid_mask_1] * weights_1).sum() / (weights_1.sum() + 1e-8)
                 
         
         return match_loss, loss_state
@@ -385,7 +394,7 @@ class GaussianModel:
         lhs = torch.stack((src_ds, -dst_ds, mid_ds), dim=-1)  # Shape: (N, 3, 3)
         rhs = dst_os - src_os  # Shape: (N, 3)
 
-        results = torch.linalg.solve(lhs, rhs.unsqueeze(-1))  # Shape: (N, 3, 1)
+        results = torch.linalg.lstsq(lhs, rhs.unsqueeze(-1)).solution  # Shape: (N, 3, 1)
         results = results.squeeze(-1)  # Shape: (N, 3)
         src_ts, dst_ts, mid_ts = results[:, 0], results[:, 1], results[:, 2]
 
@@ -393,6 +402,22 @@ class GaussianModel:
         dst_ps = dst_os + dst_ts.unsqueeze(-1) * dst_ds  # Closest points on dst line
         
         return src_ps, dst_ps # n, 3
+
+    def get_init_match_confidence(self, src_ds, dst_ds, src_ps, dst_ps, src_gt_depth, dst_gt_depth):
+        src_ds = src_ds / (torch.norm(src_ds, dim=1, keepdim=True) + 1e-8)
+        dst_ds = dst_ds / (torch.norm(dst_ds, dim=1, keepdim=True) + 1e-8)
+
+        cos_theta = torch.sum(src_ds * dst_ds, dim=1).abs().clamp(max=1.0 - 1e-6)
+        sin_theta = torch.sqrt(torch.clamp(1.0 - cos_theta * cos_theta, min=1e-8))
+        min_sin = float(np.sin(np.deg2rad(self.init_min_ray_angle_deg)))
+        angle_conf = ((sin_theta - min_sin) / max(1.0 - min_sin, 1e-6)).clamp(0.0, 1.0)
+
+        line_gap = torch.linalg.norm(src_ps - dst_ps, dim=1)
+        depth_scale = 0.5 * (src_gt_depth + dst_gt_depth)
+        gap_ratio = line_gap / (depth_scale + 1e-6)
+        gap_conf = torch.exp(-gap_ratio / max(self.init_gap_ratio_sigma, 1e-6))
+
+        return angle_conf, gap_conf
     
     def get_matchloss_from_relative_depth(self, cam0, depth0, cam1, depth1, loss_state):
         intr0, w2c0, img_name0 = cam0.intr, cam0.w2c, cam0.image_name
@@ -700,7 +725,18 @@ class GaussianModel:
         
         self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device="cuda")
 
-    def training_setup_init(self, ratio=1.0):
+    def training_setup_init(self, training_args=None, ratio=1.0):
+        if isinstance(training_args, (int, float)):
+            ratio = float(training_args)
+            training_args = None
+
+        if training_args is not None:
+            self.init_lambda_depth = getattr(training_args, "init_lambda_depth", self.init_lambda_depth)
+            self.init_lambda_reproj = getattr(training_args, "init_lambda_reproj", self.init_lambda_reproj)
+            self.init_min_ray_angle_deg = getattr(training_args, "init_min_ray_angle_deg", self.init_min_ray_angle_deg)
+            self.init_gap_ratio_sigma = getattr(training_args, "init_gap_ratio_sigma", self.init_gap_ratio_sigma)
+            self.init_min_conf = getattr(training_args, "init_min_conf", self.init_min_conf)
+
         l_init = []
         print("len(self.view_gs):", len(self.view_gs))
         for key, vgs in self.view_gs.items():

@@ -99,6 +99,11 @@ class OptimizationParams(ParamGroup):
         self.lambda_virtual_depth = 0.01
         self.lambda_render_match = 0.1
         self.render_match_until_iter = 1_500
+        self.init_lambda_depth = 0.6
+        self.init_lambda_reproj = 0.4
+        self.init_min_ray_angle_deg = 1.5
+        self.init_gap_ratio_sigma = 0.05
+        self.init_min_conf = 0.05
         super().__init__(parser, "Optimization Parameters")
 
 def get_combined_args(parser : ArgumentParser):

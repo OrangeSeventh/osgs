@@ -3,7 +3,7 @@
 # GRAPHDECO research group, https://team.inria.fr/graphdeco
 # All rights reserved.
 #
-# This software is free for non-commercial, research and evaluation use 
+# This software is free for non-commercial, research and evaluation use
 # under the terms of the LICENSE.md file.
 #
 # For inquiries contact  george.drettakis@inria.fr
@@ -46,27 +46,43 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
     iter_start = torch.cuda.Event(enable_timing = True)
     iter_end = torch.cuda.Event(enable_timing = True)
-    
+
+    def masked_relative_depth_loss(rendered_depth, target_depth, target_mask=None):
+        if target_depth is None:
+            return None
+
+        if target_depth.ndim == 3:
+            target_depth = target_depth.squeeze(0)
+
+        valid_mask = torch.isfinite(target_depth) & (target_depth > 1e-6)
+        if target_mask is not None:
+            valid_mask = valid_mask & target_mask.bool()
+
+        if not valid_mask.any():
+            return None
+
+        return torch.mean(torch.abs(rendered_depth[valid_mask] - target_depth[valid_mask]) / (target_depth[valid_mask] + 1e-6))
+
     # init stage
     gaussians.training_setup_init()
     ema_loss_for_log = 0.0
     viewpoint_stack = scene.getTrainCameras().copy()
     progress_bar = tqdm(range(0, 1000), desc="Init progress")
-    
+
     best_state_dict = None
     min_loss_state = None
     for iteration in range(0, 1000):
-        
+
         if iteration in [500]:
             gaussians.update_learning_rate_init(0.5)
-        
+
         iter_start.record()
-        
+
         # matchloss, loss_state = gaussians.get_matchloss_from_base()
         matchloss, loss_state = gaussians.get_matchloss_from_base_my()
-        
+
         loss = 5 * matchloss
-        
+
         if best_state_dict is None:
             best_state_dict = gaussians.get_z_val()
             min_loss_state = loss_state
@@ -76,9 +92,9 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 for key1, v1 in loss_state[key].items():
                     best_state_dict[key][key1] = torch.where((min_loss_state[key][key1]<loss_state[key][key1]).unsqueeze(-1), best_state_dict[key][key1], curr_state_dict[key][key1])
                     min_loss_state[key][key1] = torch.where(min_loss_state[key][key1]<loss_state[key][key1], min_loss_state[key][key1], loss_state[key][key1])
-        
+
         loss.backward()
-        
+
         iter_end.record()
 
         with torch.no_grad():
@@ -87,13 +103,13 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if iteration % 10 == 0:
                 progress_bar.set_postfix({"Loss": f"{ema_loss_for_log:.{7}f}"})
                 progress_bar.update(10)
-            if iteration >= 4999:
+            if iteration >= 999:
                 progress_bar.close()
-            
+
             # Optimizer step
             gaussians.optimizer_init.step()
             gaussians.optimizer_init.zero_grad(set_to_none = True)
-            
+
     gaussians.load_z_val(best_state_dict)
     print("\n[Init Stage] Saving Gaussians")
     scene.save_init(1000)
@@ -111,7 +127,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     ema_loss_for_log = 0.0
     progress_bar = tqdm(range(first_iter, opt.iterations), desc="Training progress")
     first_iter += 1
-    for iteration in range(first_iter, opt.iterations + 1):        
+    for iteration in range(first_iter, opt.iterations + 1):
         if network_gui.conn == None:
             network_gui.try_connect()
         while network_gui.conn != None:
@@ -140,9 +156,9 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             viewpoint_stack = scene.getTrainCameras().copy()
         if not unseen_viewpoint_stack:
             unseen_viewpoint_stack = scene.getVirtualCameras().copy()
-        
+
         viewpoint_cam = viewpoint_stack.pop(randint(0, len(viewpoint_stack)-1))
-        
+
         # Render
         if (iteration - 1) == debug_from:
             pipe.debug = True
@@ -154,7 +170,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         # Loss
         gt_image = viewpoint_cam.original_image.cuda()
-        
+
         bg_mask = None
         if "dtu" in args.source_path:
             if 'scan110' not in args.source_path:
@@ -165,59 +181,54 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             for i in range(1, 50):
                 bg_mask[:, i:] *= bg_mask_clone[:, :-i]
             gt_image[bg_mask.repeat(3,1,1)] = 0.
-        
+
         Ll1 = l1_loss(image, gt_image)
         loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim(image, gt_image))
-        
-        # add
-        if iteration % opt.reg_interval == 0:
+
+        rendered_depth = render_pkg["rendered_depth"].squeeze()
+
+        if opt.lambda_real_depth > 0 and viewpoint_cam.mvs_depth is not None:
+            real_depth = torch.from_numpy(viewpoint_cam.mvs_depth).cuda()
+            real_mask = torch.from_numpy(viewpoint_cam.mask).cuda() if viewpoint_cam.mask is not None else None
+            real_depth_loss = masked_relative_depth_loss(rendered_depth, real_depth, real_mask)
+            if real_depth_loss is not None:
+                loss = loss + opt.lambda_real_depth * real_depth_loss
+
+        if opt.lambda_virtual_depth > 0 and iteration % opt.reg_interval == 0:
             viewpoint_cam_unseen = unseen_viewpoint_stack.pop(randint(0, len(unseen_viewpoint_stack)-1))
-            render_pkg = render(viewpoint_cam_unseen, gaussians, pipe, bg)
-            rendered_depth_unseen = render_pkg["rendered_depth"].squeeze()
-            mvs_depth = torch.from_numpy(viewpoint_cam.mvs_depth).cuda()
-            
-            # persudo_depth = torch.from_numpy(viewpoint_cam_unseen.mvs_depth).cuda() #add
-            mask = torch.from_numpy(viewpoint_cam.mask).cuda()# add
-            mask = mask.bool()
-            persudo_depth = torch.from_numpy(viewpoint_cam_unseen.mvs_depth).cuda().squeeze(0) #add
-            
-            # loss = loss + 0.001*torch.mean(torch.abs((rendered_depth_unseen - persudo_depth) / persudo_depth))
-            print('render_depth_unseen', rendered_depth_unseen.shape)
-            print('mask', mask.shape)
-            print('persudo_depth', persudo_depth.shape)
-            # loss = loss + 0.01 * torch.mean(torch.abs((rendered_depth_unseen - mvs_depth) / mvs_depth))
-            # loss = loss + 0.01*torch.mean(torch.abs((rendered_depth_unseen[mask] - persudo_depth[mask]) / persudo_depth[mask])) #add
+            render_pkg_unseen = render(viewpoint_cam_unseen, gaussians, pipe, bg)
+            rendered_depth_unseen = render_pkg_unseen["rendered_depth"].squeeze()
+            pseudo_depth = torch.from_numpy(viewpoint_cam_unseen.mvs_depth).cuda()
+            pseudo_mask = torch.from_numpy(viewpoint_cam_unseen.mask).cuda() if viewpoint_cam_unseen.mask is not None else None
+            virtual_depth_loss = masked_relative_depth_loss(rendered_depth_unseen, pseudo_depth, pseudo_mask)
+            if virtual_depth_loss is not None:
+                loss = loss + opt.lambda_virtual_depth * virtual_depth_loss
 
-            loss = loss + 0.01 * torch.mean(torch.abs((rendered_depth_unseen - mvs_depth) / mvs_depth))
-            loss = loss + 0.01*torch.mean(torch.abs((rendered_depth_unseen[mask] - persudo_depth[mask]) / persudo_depth[mask])) #add
 
-            # loss = loss + 0.001*torch.mean(torch.abs((rendered_depth_unseen - persudo_depth) / persudo_depth))
 
-        
-        
         ############### my adding #####################
         # remaining_cameras = [cam for cam in scene.getTrainCameras() if cam != viewpoint_cam]
-        
+
         # for other_cam in remaining_cameras:
         #     other_render_pkg = render(other_cam, gaussians, pipe, bg)
-            
+
         #     other_image = other_render_pkg["render"]
         #     other_depth = other_render_pkg["rendered_depth"]
         #     render_match_loss = gaussians.get_matchloss_from_relative_depth(viewpoint_cam, render_pkg["rendered_depth"],
         #                                                                     other_cam, other_render_pkg["rendered_depth"],
         #                                                                     min_loss_state)
         #     loss += render_match_loss * 0.05
-        
+
         ############### my adding #####################
-        
-        # # render_pkg2 = render2(viewpoint_cam, gaussians, pipe, bg)   # 这行注释过的是SCGaussian自带的
-        # render_match_loss = gaussians.get_matchloss_from_renderdepth(viewpoint_cam, render_pkg["rendered_depth"], min_loss_state)
-        # loss += render_match_loss * 0.3
-        
-    
+
+        if opt.lambda_render_match > 0 and iteration <= opt.render_match_until_iter:
+            render_match_loss = gaussians.get_matchloss_from_renderdepth(viewpoint_cam, render_pkg["rendered_depth"], min_loss_state)
+            loss = loss + opt.lambda_render_match * render_match_loss
+
+
         if "dtu" in args.source_path:
             loss += render_pkg["rendered_alpha"][bg_mask].mean()
-            
+
         loss.backward()
 
         iter_end.record()
@@ -236,7 +247,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if (iteration in saving_iterations):
                 print("\n[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
-            
+
             # add opacity reg
             # if iteration > opt.densify_from_iter:
             #     opt.densify_until_iter = opt.iterations
@@ -256,7 +267,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     # size_threshold = None
                     # add #
                     gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_extent, size_threshold)
-                
+
                 if iteration < opt.opacity_reset_until_iter and (iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter)):
                     # pass
                     gaussians.reset_opacity()
@@ -265,7 +276,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if iteration < opt.iterations:
                 gaussians.optimizer.step()
                 gaussians.optimizer.zero_grad(set_to_none = True)
-                
+
                 gaussians.optimizer_bg.step()
                 gaussians.optimizer_bg.zero_grad(set_to_none = True)
 
@@ -273,14 +284,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 print("\n[ITER {}] Saving Checkpoint".format(iteration))
                 torch.save((gaussians.capture(), iteration), scene.model_path + "/chkpnt" + str(iteration) + ".pth")
 
-def prepare_output_and_logger(args):    
+def prepare_output_and_logger(args):
     if not args.model_path:
         if os.getenv('OAR_JOB_ID'):
             unique_str=os.getenv('OAR_JOB_ID')
         else:
             unique_str = str(uuid.uuid4())
         args.model_path = os.path.join("./output/", unique_str[0:10])
-        
+
     # Set up output folder
     print("Output folder: {}".format(args.model_path))
     os.makedirs(args.model_path, exist_ok = True)
@@ -304,7 +315,7 @@ def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_i
     # Report test and samples of training set
     if iteration in testing_iterations:
         torch.cuda.empty_cache()
-        validation_configs = ({'name': 'test', 'cameras' : scene.getTestCameras()}, 
+        validation_configs = ({'name': 'test', 'cameras' : scene.getTestCameras()},
                               {'name': 'train', 'cameras' : [scene.getTrainCameras()[idx % len(scene.getTrainCameras())] for idx in range(5, 30, 5)]})
 
         for config in validation_configs:
@@ -326,7 +337,7 @@ def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_i
                         l1_test += l1_loss(image, gt_image).mean().double()
                         psnr_test += psnr(image, gt_image).mean().double()
                 psnr_test /= len(config['cameras'])
-                l1_test /= len(config['cameras'])          
+                l1_test /= len(config['cameras'])
                 print("\n[ITER {}] Evaluating {}: L1 {} PSNR {}".format(iteration, config['name'], l1_test, psnr_test))
                 if tb_writer:
                     tb_writer.add_scalar(config['name'] + '/loss_viewpoint - l1_loss', l1_test, iteration)
@@ -358,13 +369,13 @@ if __name__ == "__main__":
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--start_checkpoint", type=str, default = None)
-    
+
     parser.add_argument("--opacity_decay", action="store_true", default=True)
     parser.add_argument("--opacity_decay_factor", type=float, default=0.995)
-    
+
     args = parser.parse_args(sys.argv[1:])
     args.save_iterations.append(args.iterations)
-    
+
     print("Optimizing " + args.model_path)
 
     # Initialize system state (RNG)

@@ -2455,7 +2455,7 @@
   \cleardoublepage
   \pagestyle{plain}%
   \sysu@chapter{\contentsname}%
-  \setcounter{tocdepth}{1}% 设置目录深度为1，即只显示到section （论文中的章为 Chapter， 1.1 这种为 Section，上面的目录深度表示 section 的深度）
+  \setcounter{tocdepth}{2}% 设置目录深度为2，显示到subsection，便于本科论文目录完整呈现二级标题
   \@starttoc{toc}%
 }
 

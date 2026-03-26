@@ -66,17 +66,27 @@ class GaussianModel:
         self.optimizer = None
         self.percent_dense = 0
         self.spatial_lr_scale = 0
+        # ===== 置信度感知初始化的超参数 =====
+        # 控制匹配点评分中深度误差和重投影误差的权重比
         self.init_lambda_depth = 0.6
         self.init_lambda_reproj = 0.4
+        # 判断射线夹角是否足够大（角度过小时三角化不可靠）
         self.init_min_ray_angle_deg = 1.5
+        # 控制两条最近点之间gap比例的置信度衰减速度
         self.init_gap_ratio_sigma = 0.05
+        # 低于此置信度的匹配点直接过滤掉
         self.init_min_conf = 0.05
+        # 是否启用置信度感知初始化（将匹配质量映射到不透明度和缩放参数）
         self.init_conf_aware_primitives = False
+        # 只保留score低于此阈值的匹配点用于初始化
         self.init_score_keep_threshold = 0.1
+        # 置信度感知初始化：不透明度范围
         self.init_conf_opacity_min = 0.05
         self.init_conf_opacity_max = 0.2
+        # 置信度感知初始化：缩放乘数范围（高置信度→更小的高斯）
         self.init_conf_scale_mult_min = 0.85
         self.init_conf_scale_mult_max = 1.15
+        # ==========
         self.setup_functions()
 
     def capture(self):
@@ -162,6 +172,7 @@ class GaussianModel:
         
         return opa
     
+    # 周期性压低不透明度以抑制过拟合，factor 通常设为 0.99（新增）
     def opacity_decay(self, factor=0.99):
         # opacity = self.get_opacity * factor
         self._opacity.data = self.inverse_opacity_activation(self.opacity_activation(self._opacity)*factor)
@@ -188,6 +199,7 @@ class GaussianModel:
             for key1, v in self.view_gs[key]["match_infos"].items():
                 self.view_gs[key]["match_infos"][key1]["z_val"] = nn.Parameter(state_dicts[key][key1], requires_grad=True)
     
+    # ----- SCGaussian原版：基于匹配点的重投影损失（来自基线论文） -----
     def get_matchloss_from_base(self):
         
         # key0, key1 = random.sample(list(self.view_gs.keys()), 2)
@@ -267,7 +279,11 @@ class GaussianModel:
         
         return match_loss, loss_state
     
-    ################## my adding ###################
+    # 改进版匹配损失，替换上面的 get_matchloss_from_base（新增）
+    # 相比原版额外做了三件事：
+    #   1. 用最近点法对每对匹配射线计算几何一致的"真实深度"，作为深度监督目标
+    #   2. 用射线夹角置信度和gap置信度对每对匹配点加权，低置信度的匹配点直接过滤
+    #   3. score 同时包含深度误差和重投影误差，综合评估匹配质量
     def get_matchloss_from_base_my(self):
         
         # key0, key1 = random.sample(list(self.view_gs.keys()), 2)
@@ -376,6 +392,9 @@ class GaussianModel:
     
     
     
+    # 求两条三维射线的最近点对（用于计算几何一致深度）（新增）
+    # 建立线性方程组 [src_d, -dst_d, mid_d] * [src_t, dst_t, mid_t]^T = dst_o - src_o
+    # 其中 mid_d = cross(src_d, dst_d)，然后用最小二乘求解
     def get_closet_points(self, src_os, src_ds, dst_os, dst_ds):
         # Find the closest points of the two lines.
         # - src_p = src_o + src_t * src_d is the closest point in src line.
@@ -409,6 +428,9 @@ class GaussianModel:
         
         return src_ps, dst_ps # n, 3
 
+    # 计算每对匹配点的置信度（新增）
+    # angle_conf：射线夹角越大、越接近 90° 则三角化越可靠，置信度越高
+    # gap_conf：最近点对之间的gap与深度比值越小，几何一致性越好，置信度越高
     def get_init_match_confidence(self, src_ds, dst_ds, src_ps, dst_ps, src_gt_depth, dst_gt_depth):
         src_ds = src_ds / (torch.norm(src_ds, dim=1, keepdim=True) + 1e-8)
         dst_ds = dst_ds / (torch.norm(dst_ds, dim=1, keepdim=True) + 1e-8)
@@ -425,11 +447,16 @@ class GaussianModel:
 
         return angle_conf, gap_conf
 
+    # 将匹配点的综合评分（越低越好）线性映射到 [0,1] 置信度（新增）
+    # score < threshold 的点置信度接近 1，score >= threshold 的点置信度为 0
     def score_to_init_confidence(self, scores):
         threshold = max(float(self.init_score_keep_threshold), 1e-6)
         conf = 1.0 - torch.clamp(scores / threshold, min=0.0, max=1.0)
         return conf
     
+    # 利用 MVSFormer 估计的稠密深度图监督匹配点深度（新增）
+    # 通过 grid_sample 从深度图中插值出每个匹配像素对应的深度，
+    # 与最近点法算出的几何深度做 L1 损失
     def get_matchloss_from_relative_depth(self, cam0, depth0, cam1, depth1, loss_state):
         intr0, w2c0, img_name0 = cam0.intr, cam0.w2c, cam0.image_name
         
@@ -722,6 +749,9 @@ class GaussianModel:
 
         dist2 = torch.clamp_min(distCUDA2(points), 0.0000001)
         base_scales = torch.sqrt(dist2)[..., None].repeat(1, 3)
+        # 置信度感知初始化（新增）：用匹配置信度调整高斯的初始缩放和不透明度
+        # 置信度高的点 → 缩放偏小（init_conf_scale_mult_min）、不透明度偏高（init_conf_opacity_max）
+        # 置信度低的点 → 缩放偏大、不透明度偏低，相当于"质量差的点初始更模糊"
         if init_confidences is not None:
             init_confidences = init_confidences.clamp(0.0, 1.0).unsqueeze(-1)
             scale_mult = self.init_conf_scale_mult_max - init_confidences * (

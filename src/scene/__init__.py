@@ -46,8 +46,7 @@ class Scene:
 
         self.train_cameras = {}
         self.test_cameras = {}
-        #add
-        self.virtual_cameras = {} # unseen view virtual cams
+        self.virtual_cameras = {}  # 虚拟视角相机列表，用于提供未见视角的深度先验（新增）
 
         print("os.path.join(args.source_path:", os.path.join(args.source_path))
         if "Waymo" in args.source_path:
@@ -103,6 +102,9 @@ class Scene:
             self.test_cameras[resolution_scale] = cameraList_from_camInfos(scene_info.test_cameras, resolution_scale, args)
 
             # print(self.train_cameras[resolution_scale][0].K is None)
+            # 生成虚拟视角深度先验（新增）
+            # multi_source_prior=True 时走多视角一致性路径（generateConsistentVirtualCams），
+            # 否则走原版单视角 warping 路径；consistency_min_views 和 consistency_rel_tol 控制一致性过滤强度
             self.virtual_cameras[resolution_scale] = self.generateVirtualCams(
                 self.train_cameras[resolution_scale],
                 v_num=args.virtual_view_count,
@@ -198,6 +200,9 @@ class Scene:
             virtual_cams.append(virtual_cam)
         return virtual_cams
 
+    # 多视角一致性虚拟相机生成（新增，替换原版单视角 warping）
+    # 对每个虚拟视角，汇聚所有训练视角的 warped 深度，用中值+相对误差过滤剔除离群值，
+    # 输出带置信度的深度图（confidence_map），供后续深度损失使用
     def generateConsistentVirtualCams(
         self,
         input_cams,
@@ -288,6 +293,12 @@ class Scene:
         )
         return virtual_cams
 
+    # 核心：构建单个虚拟视角的一致性深度图（新增）
+    # 流程：
+    #   1. 将所有训练视角的深度 warp 到目标虚拟视角
+    #   2. 以各源视角 warped 深度的中值为基准，计算每个像素的相对误差
+    #   3. 相对误差 <= consistency_rel_tol 且满足 min_views 票数的像素视为内点
+    #   4. 置信度 = 内点比例 × exp(-深度 spread / rel_tol)，反映多视角一致程度
     def buildConsistentVirtualDepth(
         self,
         warper,
@@ -420,6 +431,8 @@ class Scene:
 
         return input_imgs.cpu(), mvs_depths.cpu(), input_extrs, input_intrs, target_extrs, target_intrs
 
+    # 为多视角一致性路径准备虚拟目标位姿（新增）
+    # 与 prepare_data 的区别：不随机选源图，只输出虚拟视角的外参/内参，源图在外层逐帧处理
     def prepare_virtual_targets(self, input_cams, v_num, pose_r_scale=2.0):
         source_ids = np.random.choice(len(input_cams), v_num, replace=True)
         input_extrs = np.stack([getWorld2View(cam.R, cam.T) for cam in input_cams])

@@ -77,6 +77,7 @@ class GaussianModel:
         # 低于此置信度的匹配点直接过滤掉
         self.init_min_conf = 0.05
         # 是否启用置信度感知初始化（将匹配质量映射到不透明度和缩放参数）
+        self.init_use_original_loss = True
         self.init_conf_aware_primitives = False
         # 只保留score低于此阈值的匹配点用于初始化
         self.init_score_keep_threshold = 0.1
@@ -279,19 +280,15 @@ class GaussianModel:
         
         return match_loss, loss_state
     
-    # 改进版匹配损失，替换上面的 get_matchloss_from_base（新增）
-    # 相比原版额外做了三件事：
-    #   1. 用最近点法对每对匹配射线计算几何一致的"真实深度"，作为深度监督目标
-    #   2. 用射线夹角置信度和gap置信度对每对匹配点加权，低置信度的匹配点直接过滤
-    #   3. score 同时包含深度误差和重投影误差，综合评估匹配质量
+    # 匹配损失函数，支持原版和改进版两种模式（通过 init_use_original_loss 开关控制）
+    # 原版：绝对深度误差 + 简单mean，与师兄 sxproj/ours 一致
+    # 改进版：相对深度误差 + 置信度加权 + 重投影误差
     def get_matchloss_from_base_my(self):
-        
-        # key0, key1 = random.sample(list(self.view_gs.keys()), 2)
         
         keys = list(self.view_gs.keys())
         loss_state = {}
         
-        match_loss = torch.tensor(0.0, device=self.view_gs[keys[0]]["intr"].device)
+        match_loss = 0 if self.init_use_original_loss else torch.tensor(0.0, device=self.view_gs[keys[0]]["intr"].device)
         
         for ik, key0 in enumerate(keys[:-1]):
             for key1 in keys[ik+1:]:
@@ -318,74 +315,86 @@ class GaussianModel:
                 mask1 = self.view_gs[key1]["match_infos"][key0]["blender_mask"]
                 
                 valid_mask = (mask0 * mask1) > 0
-                norm_wh = torch.tensor([width, height]).type_as(uv0).reshape(2, 1)
                 
                 # 世界坐标系中的点坐标
                 world_pts0 = (rayso0 + raysd0 * zvald0).permute(1, 0)
                 world_pts1 = (rayso1 + raysd1 * zvald1).permute(1, 0)
                 
-                ####### add ###########
                 src_ps, dst_ps = self.get_closet_points(rayso0, raysd0, rayso1, raysd1)
             
                 src_gt_depth = torch.linalg.norm(rayso0 - src_ps, dim=1)
                 dst_gt_depth = torch.linalg.norm(rayso1 - dst_ps, dim=1)
-                
-                src_depth_losses = torch.abs(zvald0.permute(1, 0).squeeze(0) - src_gt_depth) / (src_gt_depth + 1e-6)
-                dst_depth_losses = torch.abs(zvald1.permute(1, 0).squeeze(0) - dst_gt_depth) / (dst_gt_depth + 1e-6)
-                
-                ####### add ###########
-                
-                
-                # 公式(9)
-                # 将world_pts0转换到key1相机坐标系 
-                cam_pts_0to1 = torch.matmul(w2c1, torch.cat([world_pts0, torch.ones_like(world_pts0[:1])]))[:3]
-                # 再转到像素坐标系
-                xyz_0to1 = torch.matmul(intr1, cam_pts_0to1)
-                depth_0to1 = xyz_0to1[2]
-                # 投影 SCGaussian中的π操作
-                xy_0to1 = xyz_0to1[:2] / (xyz_0to1[2:] + 1e-8)
-                mask_0to1 = (xy_0to1[0] > 0) & (xy_0to1[0] < width) & (xy_0to1[1] > 0) & (xy_0to1[1] < height)
-                
-                cam_pts_1to0 = torch.matmul(w2c0, torch.cat([world_pts1, torch.ones_like(world_pts1[:1])]))[:3]
-                xyz_1to0 = torch.matmul(intr0, cam_pts_1to0)
-                depth_1to0 = xyz_1to0[2]
-                xy_1to0 = xyz_1to0[:2] / (xyz_1to0[2:] + 1e-8)
-                mask_1to0 = (xy_1to0[0] > 0) & (xy_1to0[0] < width) & (xy_1to0[1] > 0) & (xy_1to0[1] < height)
-                
-                reproj_loss_0 = ((xy_0to1 - uv1).abs() / norm_wh).mean(dim=0)
-                reproj_loss_1 = ((xy_1to0 - uv0).abs() / norm_wh).mean(dim=0)
 
-                angle_conf, gap_conf = self.get_init_match_confidence(
-                    raysd0,
-                    raysd1,
-                    src_ps,
-                    dst_ps,
-                    src_gt_depth,
-                    dst_gt_depth,
-                )
-                pair_conf = angle_conf * gap_conf
+                if self.init_use_original_loss:
+                    # ===== 原版逻辑（绝对深度误差 + 简单mean） =====
+                    src_depth_losses = torch.abs(zvald0.permute(1, 0).squeeze(0) - src_gt_depth)
+                    dst_depth_losses = torch.abs(zvald1.permute(1, 0).squeeze(0) - dst_gt_depth)
+                    relative_depth_loss = src_depth_losses + dst_depth_losses
 
-                score_0 = self.init_lambda_depth * src_depth_losses + self.init_lambda_reproj * reproj_loss_0
-                score_1 = self.init_lambda_depth * dst_depth_losses + self.init_lambda_reproj * reproj_loss_1
+                    # 公式(9)：重投影（仅用于mask，不参与loss_state）
+                    cam_pts_0to1 = torch.matmul(w2c1, torch.cat([world_pts0, torch.ones_like(world_pts0[:1])]))[:3]
+                    xyz_0to1 = torch.matmul(intr1, cam_pts_0to1)
+                    xy_0to1 = xyz_0to1[:2] / (xyz_0to1[2:] + 1e-8)
 
-                valid_mask_0 = valid_mask & mask_0to1 & torch.isfinite(score_0) & (pair_conf >= self.init_min_conf)
-                valid_mask_1 = valid_mask & mask_1to0 & torch.isfinite(score_1) & (pair_conf >= self.init_min_conf)
-                invalid_fill_0 = torch.full_like(score_0, 1e3)
-                invalid_fill_1 = torch.full_like(score_1, 1e3)
-                
-                if key0 not in loss_state:
-                    loss_state[key0] = {}
-                if key1 not in loss_state:
-                    loss_state[key1] = {}
-                loss_state[key0][key1] = torch.where(valid_mask_0, score_0, invalid_fill_0)
-                loss_state[key1][key0] = torch.where(valid_mask_1, score_1, invalid_fill_1)
+                    cam_pts_1to0 = torch.matmul(w2c0, torch.cat([world_pts1, torch.ones_like(world_pts1[:1])]))[:3]
+                    xyz_1to0 = torch.matmul(intr0, cam_pts_1to0)
+                    xy_1to0 = xyz_1to0[:2] / (xyz_1to0[2:] + 1e-8)
 
-                if valid_mask_0.any():
-                    weights_0 = pair_conf[valid_mask_0]
-                    match_loss += (score_0[valid_mask_0] * weights_0).sum() / (weights_0.sum() + 1e-8)
-                if valid_mask_1.any():
-                    weights_1 = pair_conf[valid_mask_1]
-                    match_loss += (score_1[valid_mask_1] * weights_1).sum() / (weights_1.sum() + 1e-8)
+                    if key0 not in loss_state:
+                        loss_state[key0] = {}
+                    if key1 not in loss_state:
+                        loss_state[key1] = {}
+                    loss_state[key0][key1] = src_depth_losses
+                    loss_state[key1][key0] = dst_depth_losses
+
+                    match_loss += relative_depth_loss[valid_mask].mean()
+                else:
+                    # ===== 改进版逻辑（相对深度误差 + 置信度加权 + 重投影误差） =====
+                    norm_wh = torch.tensor([width, height]).type_as(uv0).reshape(2, 1)
+                    src_depth_losses = torch.abs(zvald0.permute(1, 0).squeeze(0) - src_gt_depth) / (src_gt_depth + 1e-6)
+                    dst_depth_losses = torch.abs(zvald1.permute(1, 0).squeeze(0) - dst_gt_depth) / (dst_gt_depth + 1e-6)
+
+                    cam_pts_0to1 = torch.matmul(w2c1, torch.cat([world_pts0, torch.ones_like(world_pts0[:1])]))[:3]
+                    xyz_0to1 = torch.matmul(intr1, cam_pts_0to1)
+                    depth_0to1 = xyz_0to1[2]
+                    xy_0to1 = xyz_0to1[:2] / (xyz_0to1[2:] + 1e-8)
+                    mask_0to1 = (xy_0to1[0] > 0) & (xy_0to1[0] < width) & (xy_0to1[1] > 0) & (xy_0to1[1] < height)
+
+                    cam_pts_1to0 = torch.matmul(w2c0, torch.cat([world_pts1, torch.ones_like(world_pts1[:1])]))[:3]
+                    xyz_1to0 = torch.matmul(intr0, cam_pts_1to0)
+                    depth_1to0 = xyz_1to0[2]
+                    xy_1to0 = xyz_1to0[:2] / (xyz_1to0[2:] + 1e-8)
+                    mask_1to0 = (xy_1to0[0] > 0) & (xy_1to0[0] < width) & (xy_1to0[1] > 0) & (xy_1to0[1] < height)
+
+                    reproj_loss_0 = ((xy_0to1 - uv1).abs() / norm_wh).mean(dim=0)
+                    reproj_loss_1 = ((xy_1to0 - uv0).abs() / norm_wh).mean(dim=0)
+
+                    angle_conf, gap_conf = self.get_init_match_confidence(
+                        raysd0, raysd1, src_ps, dst_ps, src_gt_depth, dst_gt_depth,
+                    )
+                    pair_conf = angle_conf * gap_conf
+
+                    score_0 = self.init_lambda_depth * src_depth_losses + self.init_lambda_reproj * reproj_loss_0
+                    score_1 = self.init_lambda_depth * dst_depth_losses + self.init_lambda_reproj * reproj_loss_1
+
+                    valid_mask_0 = valid_mask & mask_0to1 & torch.isfinite(score_0) & (pair_conf >= self.init_min_conf)
+                    valid_mask_1 = valid_mask & mask_1to0 & torch.isfinite(score_1) & (pair_conf >= self.init_min_conf)
+                    invalid_fill_0 = torch.full_like(score_0, 1e3)
+                    invalid_fill_1 = torch.full_like(score_1, 1e3)
+
+                    if key0 not in loss_state:
+                        loss_state[key0] = {}
+                    if key1 not in loss_state:
+                        loss_state[key1] = {}
+                    loss_state[key0][key1] = torch.where(valid_mask_0, score_0, invalid_fill_0)
+                    loss_state[key1][key0] = torch.where(valid_mask_1, score_1, invalid_fill_1)
+
+                    if valid_mask_0.any():
+                        weights_0 = pair_conf[valid_mask_0]
+                        match_loss += (score_0[valid_mask_0] * weights_0).sum() / (weights_0.sum() + 1e-8)
+                    if valid_mask_1.any():
+                        weights_1 = pair_conf[valid_mask_1]
+                        match_loss += (score_1[valid_mask_1] * weights_1).sum() / (weights_1.sum() + 1e-8)
                 
         
         return match_loss, loss_state
@@ -419,7 +428,10 @@ class GaussianModel:
         lhs = torch.stack((src_ds, -dst_ds, mid_ds), dim=-1)  # Shape: (N, 3, 3)
         rhs = dst_os - src_os  # Shape: (N, 3)
 
-        results = torch.linalg.lstsq(lhs, rhs.unsqueeze(-1)).solution  # Shape: (N, 3, 1)
+        if self.init_use_original_loss:
+            results = torch.linalg.solve(lhs, rhs.unsqueeze(-1))  # Shape: (N, 3, 1)
+        else:
+            results = torch.linalg.lstsq(lhs, rhs.unsqueeze(-1)).solution  # Shape: (N, 3, 1)
         results = results.squeeze(-1)  # Shape: (N, 3)
         src_ts, dst_ts, mid_ts = results[:, 0], results[:, 1], results[:, 2]
 
@@ -808,6 +820,7 @@ class GaussianModel:
             self.init_min_ray_angle_deg = getattr(training_args, "init_min_ray_angle_deg", self.init_min_ray_angle_deg)
             self.init_gap_ratio_sigma = getattr(training_args, "init_gap_ratio_sigma", self.init_gap_ratio_sigma)
             self.init_min_conf = getattr(training_args, "init_min_conf", self.init_min_conf)
+            self.init_use_original_loss = getattr(training_args, "init_use_original_loss", self.init_use_original_loss)
             self.init_conf_aware_primitives = getattr(training_args, "init_conf_aware_primitives", self.init_conf_aware_primitives)
             self.init_score_keep_threshold = getattr(training_args, "init_score_keep_threshold", self.init_score_keep_threshold)
             self.init_conf_opacity_min = getattr(training_args, "init_conf_opacity_min", self.init_conf_opacity_min)

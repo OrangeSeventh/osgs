@@ -108,6 +108,8 @@ class OptimizationParams(ParamGroup):
         self.render_match_until_iter = 1_500
         self.virtual_depth_start_iter = 0
         self.virtual_depth_warmup_iters = 0
+        self.init_iterations = 1_000
+        self.init_use_original_loss = True
         self.init_conf_aware_primitives = False
         self.init_score_keep_threshold = 0.1
         self.init_conf_opacity_min = 0.05

@@ -96,13 +96,13 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     gaussians.training_setup_init(opt)
     ema_loss_for_log = 0.0
     viewpoint_stack = scene.getTrainCameras().copy()
-    progress_bar = tqdm(range(0, 1000), desc="Init progress")
+    progress_bar = tqdm(range(0, opt.init_iterations), desc="Init progress")
 
     best_state_dict = None
     min_loss_state = None
-    for iteration in range(0, 1000):
+    for iteration in range(0, opt.init_iterations):
 
-        if iteration in [500]:
+        if iteration in [opt.init_iterations // 2]:
             gaussians.update_learning_rate_init(0.5)
 
         iter_start.record()
@@ -132,7 +132,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if iteration % 10 == 0:
                 progress_bar.set_postfix({"Loss": f"{ema_loss_for_log:.{7}f}"})
                 progress_bar.update(10)
-            if iteration >= 999:
+            if iteration >= opt.init_iterations - 1:
                 progress_bar.close()
 
             # Optimizer step
@@ -141,7 +141,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
     gaussians.load_z_val(best_state_dict)
     print("\n[Init Stage] Saving Gaussians")
-    scene.save_init(1000)
+    scene.save_init(opt.init_iterations)
 
     bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
     background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
@@ -231,6 +231,18 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             viewpoint_cam_unseen = unseen_viewpoint_stack.pop(randint(0, len(unseen_viewpoint_stack)-1))
             render_pkg_unseen = render(viewpoint_cam_unseen, gaussians, pipe, bg)
             rendered_depth_unseen = render_pkg_unseen["rendered_depth"].squeeze()
+
+            # 原版第一项：unseen渲染深度 vs 当前训练视角的MVS深度（范围正则化）
+            if viewpoint_cam.mvs_depth is not None:
+                train_mvs_depth = torch.from_numpy(viewpoint_cam.mvs_depth).cuda()
+                if train_mvs_depth.ndim == 3:
+                    train_mvs_depth = train_mvs_depth.squeeze(0)
+                cross_view_depth_loss = torch.mean(torch.abs(
+                    (rendered_depth_unseen - train_mvs_depth) / (train_mvs_depth + 1e-6)
+                ))
+                loss = loss + virtual_depth_weight * cross_view_depth_loss
+
+            # 原版第二项：unseen渲染深度 vs unseen伪深度
             pseudo_depth = torch.from_numpy(viewpoint_cam_unseen.mvs_depth).cuda()
             pseudo_mask = torch.from_numpy(viewpoint_cam_unseen.mask).cuda() if viewpoint_cam_unseen.mask is not None else None
             pseudo_confidence = None

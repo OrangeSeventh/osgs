@@ -107,8 +107,10 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         iter_start.record()
 
-        # matchloss, loss_state = gaussians.get_matchloss_from_base()
-        matchloss, loss_state = gaussians.get_matchloss_from_base_my()
+        if opt.init_method == "scg":
+            matchloss, loss_state = gaussians.get_matchloss_from_base()
+        else:
+            matchloss, loss_state = gaussians.get_matchloss_from_base_my()
 
         loss = 5 * matchloss
 
@@ -244,7 +246,10 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
             # 原版第二项：unseen渲染深度 vs unseen伪深度
             pseudo_depth = torch.from_numpy(viewpoint_cam_unseen.mvs_depth).cuda()
-            pseudo_mask = torch.from_numpy(viewpoint_cam_unseen.mask).cuda() if viewpoint_cam_unseen.mask is not None else None
+            if opt.virtual_depth_use_train_mask:
+                pseudo_mask = torch.from_numpy(viewpoint_cam.mask).cuda().bool() if viewpoint_cam.mask is not None else None
+            else:
+                pseudo_mask = torch.from_numpy(viewpoint_cam_unseen.mask).cuda() if viewpoint_cam_unseen.mask is not None else None
             pseudo_confidence = None
             if getattr(viewpoint_cam_unseen, "depth_confidence", None) is not None:
                 pseudo_confidence = torch.from_numpy(viewpoint_cam_unseen.depth_confidence).cuda()

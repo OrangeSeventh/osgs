@@ -27,7 +27,118 @@ SCGaussian\cite{peng2024scgaussian} 面向 few-shot 新视角合成任务，将�
 
 \section{整体流程与关键配置}
 
-本文方法的总体流程如\autoref{tab:method-pipeline}所示，可分为四个阶段：首先加载离线预处理好的跨视角匹配先验和 MVS 深度\cite{edstedt2023dkm,shen2024gim,cao2022mvsformer}，并在训练开始前预计算虚拟视角的伪深度；其次在匹配射线上执行初始化优化，基于射线最近点深度约束得到结构一致的初始点；随后将匹配点构建为三维高斯原语；最后在主训练阶段联合优化光度损失和虚拟视角深度损失，同时在训练后期施加不透明度衰减调度。
+本文方法的整体流程如\autoref{fig:method-pipeline}所示，可分为四个阶段：首先加载离线预处理好的跨视角匹配先验和 MVS 深度\cite{edstedt2023dkm,shen2024gim,cao2022mvsformer}，并在训练开始前预计算虚拟视角的伪深度；其次在匹配射线上执行初始化优化，基于射线最近点深度约束得到结构一致的初始点；随后将匹配点构建为三维高斯原语；最后在主训练阶段联合优化光度损失和虚拟视角深度损失，同时在训练后期施加不透明度衰减调度。各阶段的详细描述见\autoref{tab:method-pipeline}，关键配置见\autoref{tab:method-config}。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  data/.style  = {draw=black!50, fill=gray!8, rounded corners=2pt,
+                  align=center, inner sep=3pt, minimum height=7mm},
+  init/.style  = {draw=orange!80!black, fill=orange!12, rounded corners=3pt,
+                  align=center, inner sep=5pt},
+  vd/.style    = {draw=blue!65, fill=blue!7, rounded corners=3pt,
+                  align=center, inner sep=4pt},
+  od/.style    = {draw=teal!65!black, fill=teal!7, rounded corners=3pt,
+                  align=center, inner sep=4pt},
+  arr/.style   = {-Stealth, semithick, black!65},
+  darr/.style  = {-Stealth, semithick, dashed, blue!55},
+]
+
+% ─── 离线数据准备 ───
+\node[data, text width=40mm] at (0,0) (input) {多视角图像 \& 相机位姿};
+
+\node[data, text width=26mm] at (-3.5,-1.6) (feat) {特征匹配\\{\scriptsize DKM / GIM}};
+\node[data, text width=26mm] at (0,-1.6)    (mvse) {深度估计\\{\scriptsize MVSFormer}};
+\node[data, text width=26mm] at (3.5,-1.6)  (vcam) {虚拟相机生成\\{\scriptsize$\times 360$}};
+
+\node[data, text width=26mm] at (-3.5,-3.1) (mp) {跨视角匹配先验};
+\node[data, text width=24mm] at (0,-3.1)    (md) {MVS 深度图};
+\node[data, text width=26mm] at (3.5,-3.1)  (pd) {伪深度 $\tilde{D}$\\{\scriptsize 前向投影，预计算}};
+
+% ─── 改进① 初始化阶段（居中对齐） ───
+\node[init, text width=64mm] at (0,-5.2) (init) {
+  \textbf{改进①\quad 初始化优化（5\,000 步）}\\[3pt]
+  射线最近点：$z^* = \|\mathbf{p} - \mathbf{o}\|_2$\\[3pt]
+  $\mathcal{L}_{\mathrm{init}} = \frac{1}{|\mathcal{M}|}\sum_i(|z_{s,i} - z_{s,i}^*| + |z_{d,i} - z_{d,i}^*|)$
+};
+
+% ─── 初始高斯原语 ───
+\node[data, text width=38mm] at (0,-7.1) (ig) {初始三维高斯原语};
+
+% ─── 主训练阶段各模块 ───
+\node[data, text width=62mm] at (0,-8.6) (lc) {
+  光度损失 $\mathcal{L}_{\mathrm{color}}$（每步）
+};
+\node[vd, text width=62mm] at (0,-10.0) (lv) {
+  \textbf{改进②\quad 虚拟深度正则化}\\[3pt]
+  $\mathcal{L}_{\mathrm{vd}} = \mathcal{L}_{\mathrm{cross}} + \mathcal{L}_{\mathrm{pseudo}}$，每 100 步，$\lambda_{\mathrm{vd}}{=}0.01$
+};
+\node[od, text width=62mm] at (0,-11.5) (lo) {
+  \textbf{改进③\quad 不透明度衰减调度}\\[3pt]
+  第 3\,600 步起：$\alpha_i \leftarrow \alpha_i \times 0.9995$，配合延长密化
+};
+
+% ─── 输出 ───
+\node[data, text width=38mm] at (0,-13.2) (outnode) {3DGS 场景表示 $\to$ 新视角合成};
+
+% 离线/在线背景框 + 主训练外框（均置于背景层，先画的在下层）
+\begin{scope}[on background layer]
+% 离线预处理区域
+\node[draw=gray!40, fill=gray!5, rounded corners=5pt, inner sep=6pt,
+      fit=(input)(feat)(mvse)(vcam)(mp)(md)(pd),
+      label={[font=\scriptsize, fill=white, text=gray!60, inner sep=1pt]above left:离线预处理}]
+      (offlinebox) {};
+% 在线训练区域
+\node[draw=gray!40, fill=blue!3, rounded corners=5pt, inner sep=6pt,
+      fit=(init)(ig)(lc)(lv)(lo)(outnode),
+      label={[font=\scriptsize, fill=white, text=gray!60, inner sep=1pt]above left:在线训练}]
+      (onlinebox) {};
+% 主训练外框（在在线框之上）
+\node[draw=black!40, dashed, rounded corners=4pt, inner sep=6pt,
+      fit=(lc)(lv)(lo),
+      label={[font=\footnotesize, fill=white, text=black!55, inner sep=1pt]above:主训练阶段（6\,000 步）}]
+      (trainbox) {};
+\end{scope}
+
+% ═══ 连接箭头 ═══
+% 输入 → 预处理
+\draw[arr] (input.south) -- ++(0,-0.2) -| (feat.north);
+\draw[arr] (input.south) -- (mvse.north);
+\draw[arr] (input.south) -- ++(0,-0.2) -| (vcam.north);
+
+% 预处理 → 数据层
+\draw[arr] (feat) -- (mp);
+\draw[arr] (mvse) -- (md);
+\draw[arr] (vcam) -- (pd);
+
+% MVS 深度 → 伪深度（前向投影预计算）
+\draw[arr] (md.east) -- (pd.west);
+
+% 匹配先验 → 初始化（折线绕过 MVS 深度图节点下方）
+\draw[arr] (mp.south) -- ++(0,-0.35) -- (0,-3.8) -- (init.north);
+
+% 初始化 → 初始高斯 → 光度损失
+\draw[arr] (init) -- (ig);
+\draw[arr] (ig)   -- (lc);
+
+% 主训练各模块
+\draw[arr] (lc) -- (lv);
+\draw[arr] (lv) -- (lo);
+
+% 伪深度 → 虚拟深度损失（从右侧出，绕训练框右侧向左进入）
+\draw[darr] (pd.east) -| (5.0,-10.0) -- (lv.east);
+
+% 原始图像 → 光度损失（沿左侧外缘提供渲染真值）
+\draw[arr, black!35] (input.west) -- (-5.2,0) -- (-5.2,-8.6) -- (lc.west);
+
+% 主训练 → 输出
+\draw[arr] (trainbox.south) -- (outnode.north);
+
+\end{tikzpicture}
+\caption[方法整体流程示意图]{方法整体流程示意图。橙色框（\mbox{\textbf{改进①}}）为基于射线最近点的初始化优化；蓝色框（\mbox{\textbf{改进②}}）为虚拟视角深度正则化；青色框（\mbox{\textbf{改进③}}）为不透明度衰减调度。蓝色虚线箭头表示预计算伪深度对虚拟深度损失的输入路径；浅灰色箭头表示原始图像作为光度损失真值的输入路径。}
+\label{fig:method-pipeline}
+\end{figure}
 
 \begin{table}[htbp]
     \centering

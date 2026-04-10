@@ -95,6 +95,13 @@
 \DeclareRobustCommand\pkg[1]{\textsf{#1}}
 \DeclareRobustCommand\file[1]{\nolinkurl{#1}}
 
+% 目录只显示到节级（不显示小节）
+\setcounter{tocdepth}{1}
+
+% TikZ 绘图
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, fit, backgrounds}
+
 % hyperref 宏包在最后调用
 \usepackage{hyperref}
 

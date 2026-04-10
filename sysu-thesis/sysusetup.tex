@@ -96,7 +96,8 @@
 \DeclareRobustCommand\file[1]{\nolinkurl{#1}}
 
 % 目录只显示到节级（不显示小节）
-\setcounter{tocdepth}{1}
+% 用 AtBeginDocument 覆盖 sysuthesis.cls 内部的 tocdepth=2
+\AtBeginDocument{\setcounter{tocdepth}{1}}
 
 % TikZ 绘图
 \usepackage{tikz}
